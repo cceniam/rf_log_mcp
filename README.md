@@ -276,11 +276,41 @@ uv run python -m rf_log_mcp
 
 ## 开发路线图
 
-路线图借鉴 Robot Framework VS Code 插件 Output View 的核心语义：先建立完整运行树，再按节点及后代的严重级别生成可展开视图。插件使用事件流和 Webview；本项目继续使用现有标准化模型和 MCP 查询接口，不引入前端状态或 rfstream 协议。
+路线图由真实使用问题和两个参考实现共同驱动：
 
-Tree View 用于理解 Suite、Test、Keyword、控制流和消息之间的结构。现有 `step_window`、cursor 和全局消息搜索继续保留，用于还原完整时序和跨分支追踪。
+- Robot Framework VS Code 插件 Output View：先建立完整运行树，再按节点及后代的严重级别过滤和折叠，并压缩大量成功迭代。
+- RobotCode `results log`：用递归 `LogEntry.body` 表达 KEYWORD、控制流和消息，并为不同节点保留参数、赋值、条件和异常匹配等类型专属字段。
 
-### v0.2：Tree Projection MVP
+本项目继续使用扁平的 `NodeRecord + parent_id + sequence` 作为唯一事实来源，通过 MCP 按节点展开、投影和分页。不会把 RobotCode 的完整递归 `body` 存入数据库，也不会在一次结构化调用中默认返回整个 Test Tree。
+
+Tree View 用于理解 Suite、Test、Keyword、控制流和消息之间的结构。现有 `summary`、`failure_path`、`step_window`、cursor 和全局消息搜索继续保留，用于结果分类、还原完整时序和跨分支追踪。
+
+### 真实使用问题基线
+
+2026-05-21 至 2026-07-21 的本地 Codex 使用记录包含 43 个任务、854 次 MCP 调用：101 次 `parse_result`、317 次 `get_view` 和 436 次 `search_messages`。这些数据不是产品遥测，只作为后续版本的验收基线。
+
+已确认的问题：
+
+- 一个约 2.3 GB 的 `output.xml` 在 55.6 秒后以 `string longer than INT_MAX bytes` 失败。当前整次运行被序列化进单个 `payload_json`，超大结果不能继续依赖单字段完整存储。
+- 两次 `parse_result` 返回 `INVALID_XML`，其中至少一次是执行中断留下的文件，缺少 `</robot>`。需要区分格式不支持、仍在写入和结果被截断。
+- 四次 `step_window` 返回 `TEST_NOT_FOUND`。缺少 selector 时错误码不准确，Suite Setup/Teardown 等没有 `owner_test_id` 的节点也无法通过测试窗口展开。
+- 两次按 WARN/ERROR 级别搜索时因 `query=""` 返回 `INVALID_QUERY`。消息搜索需要支持纯级别过滤。
+- 853 个结构化返回中有 417 个发生任意截断：`summary` 43/89、`failure_path` 41/95、`step_window` 117/133、`search_messages` 216/436。消息截断和分页经常触发二次查询。
+- 全局搜索普通数字或 HTTP 状态码会命中大量无关 TRACE/INFO，并可能返回登录载荷中的敏感字段。需要子树范围、级别阈值和响应脱敏。
+- Windows 下运行中的 `rf-log-mcp.exe` 会阻止 `uv` 替换入口程序；部分 Codex 会话没有暴露 MCP 工具。宿主启动、健康检查和回退方式需要标准化。
+
+以上问题改变了原先“没有性能证据前不增加持久化节点索引”的前提：普通日志仍可先使用内存索引，但超大日志已经证明不能继续把完整运行保存为单个 JSON 字段。
+
+### v0.2：输入可靠性与 Tree Projection MVP
+
+#### 输入与存储前置修复
+
+- 在解析前检查文件类型、XML 根节点、结束标签和文件稳定性。对仍在写入或缺少闭合根节点的结果返回 `INCOMPLETE_RESULT`，对已稳定但无法解析的文件保留 `INVALID_XML` / `INVALID_JSON`。
+- `runs` 只保存运行元数据和统计信息；节点、消息和错误使用可分批写入的独立记录，避免把整次运行序列化成单个 `payload_json`。
+- 保留按内容哈希复用 `run_id` 的缓存语义。大文件写入失败时不得留下可被后续查询误认为完整的 run。
+- Windows MCP 配置默认使用虚拟环境解释器执行 `python -m rf_log_mcp`；开发检查使用虚拟环境中的 Python 和 Ruff，避免正在运行的入口程序被 `uv` 替换。
+
+#### Tree 查询契约
 
 增加 `tree` 视图，支持从运行根节点、测试或任意节点开始按需展开直接子节点：
 
@@ -303,16 +333,26 @@ get_view(
 
 投影必须基于完整树计算，不能先删除 PASS 节点或原始事件。先确定当前 selector 下符合投影的子节点，再按稳定的 `sequence` 顺序分页。cursor 应绑定 `run_id`、`selector`、`projection` 和排序条件，不能跨查询条件复用。
 
-节点摘要计划包含：
+Tree View 使用 append-only 的公开 Schema：已发布字段不删除、不改名；新增字段保持可选。节点默认只返回摘要和非空的类型专属字段，不展开大量 TRACE/INFO 正文。
+
+所有节点的公共字段：
 
 - `node_id`、`parent_id`、`owner_test_id` 和 `sequence`
 - 规范化节点类型与原始 `keyword_type`，覆盖 SUITE、TEST、SETUP、TEARDOWN、KEYWORD、FOR、ITERATION、IF、ELSE、TRY、EXCEPT、FINALLY、WHILE 等结构
-- `name`、`status`、`elapsed_ms`、`libname` 和参数摘要
+- `name`、`status`、`elapsed_ms` 和 `libname`
 - `child_count`、`failed_descendant_count`、`max_descendant_level` 和 `has_children`
-- 可用时返回 `source` 和 `lineno`；缺失时保持为空，不根据关键字名称猜测源码位置
 - 用于继续展开的节点引用和分页 cursor
 
-默认只返回节点摘要，不展开大量 TRACE/INFO 正文。Test 只有行号但没有源码路径时，可以使用所属 Suite 的源码路径作为明确的继承来源。
+借鉴 RobotCode，按节点类型补充非空字段：
+
+- KEYWORD / SETUP / TEARDOWN：`args`、`assign`
+- FOR / ITERATION：`flavor`、循环变量和值
+- IF / ELSE IF：`condition`
+- TRY / EXCEPT：`patterns`、`pattern_type`、`assign`
+- VAR：变量名、值、`scope`、`separator`
+- MESSAGE：`level`、`timestamp`、`is_html`
+
+运行根节点、Suite Setup/Teardown、Test Setup/Teardown 和运行级 ERROR 都必须进入同一棵可寻址树。不能像 RobotCode `results log` 一样跳过 Suite 生命周期，再用独立列表补偿。
 
 #### 大循环压缩
 
@@ -341,12 +381,13 @@ get_view(
 
 - 1000 次循环中只有一个失败迭代时，可以直接定位该 ITERATION，其余连续成功迭代被压缩
 - `Run Keyword And Continue On Failure` 场景保留实际失败分支和后续执行结果
-- Setup、Test、Teardown 分别失败时可以独立展开
-- IF/ELSE、TRY/EXCEPT/FINALLY、FOR/WHILE 及其迭代节点保持正确父子关系
+- Suite Setup、Test Setup、Test、Test Teardown 和 Suite Teardown 分别失败时可以独立展开
+- IF/ELSE、TRY/EXCEPT/FINALLY、FOR/WHILE、VAR、RETURN、BREAK、CONTINUE 和 GROUP 保持正确父子关系及类型专属字段
 - XML 和 RF 7.2+ JSON 输入生成一致的规范化节点语义
 - 现有 `summary`、`failure_path`、`step_window` 和 `search_messages` 保持兼容
+- 缺少 selector、selector 不存在和节点不属于 Test 时返回可区分的错误，不再统一表现为 `TEST_NOT_FOUND`
 
-首版可基于现有 `NodeRecord.parent_id` 和 `sequence` 在内存中构建索引。只有真实日志证明扫描成本不可接受时，再增加持久化 nodes 表或其他结构索引。
+普通日志可基于现有 `NodeRecord.parent_id` 和 `sequence` 构建内存索引；独立节点存储同时为超大日志和后续子树查询提供持久化基础。Tree View 不复制一份递归 `body`。
 
 ### v0.3：限定范围的消息搜索
 
@@ -359,17 +400,24 @@ search_messages(
   selector="s1-t1-k2",
   scope="subtree",
   level=None,
+  min_level="WARN",
   cursor=None
 )
 ```
 
-范围搜索必须使用完整节点关系确定目标子树，再搜索该范围内的消息，不能先过滤原始事件后重新建树。搜索结果补充所属节点、节点状态、`sequence` 和简短运行时调用路径。模型可以在失败 ITERATION 内查询请求、回包和变量，也可以继续使用全局搜索追踪对象在 Setup、Test 和 Teardown 中的完整生命周期。
+- `query` 改为可选；`query`、精确 `level` 和严重度阈值 `min_level` 至少提供一个。
+- `level` 与 `min_level` 不能同时提供；前者精确匹配，后者按 TRACE < DEBUG < INFO < WARN < ERROR < FAIL 过滤。
+- 范围搜索必须使用完整节点关系确定目标子树，再搜索该范围内的消息，不能先过滤原始事件后重新建树。
+- 搜索结果补充所属节点、节点状态、`sequence`、所属 ITERATION/分支和简短运行时调用路径。
+- 返回层对 password、token、cookie、authorization、private key 等常见敏感字段的值做掩码，保留字段名和诊断上下文；索引和原始 artifact 不被修改。
+
+模型可以在失败 ITERATION 内查询请求、回包和变量，也可以继续使用全局搜索追踪对象在 Setup、Test 和 Teardown 中的完整生命周期。
 
 如果真实数据表明内存子树扫描或现有消息索引无法满足延迟目标，再增加节点关系表、递归索引或消息范围索引。
 
 ### v0.4：源码与节点元数据增强
 
-在 v0.2 基础字段之上，补齐不同 Robot XML/JSON 版本中的源码和调用元数据差异：
+在 v0.2 执行语义之上，借鉴 RobotCode 的 Suite/Test/Keyword 元数据，同时补齐不同 Robot XML/JSON 版本中的来源差异：
 
 ```json
 {
@@ -380,7 +428,13 @@ search_messages(
 }
 ```
 
-该阶段需要明确字段来源和可信度，例如节点直接提供、从所属 Suite 继承或输入格式不支持。运行树负责定位实际调用实例、分支、迭代和参数，源码元数据用于解释关键字定义和业务逻辑。缺失字段保持为空，不通过关键字名称猜测文件位置。
+- Suite / Test：`source`、`lineno`、documentation 和 metadata
+- KEYWORD / SETUP / TEARDOWN：定义侧 `doc`、`tags` 和 `timeout`
+- HTML 消息：结构化的附件类型、原始引用、是否内嵌和大小估算
+
+该阶段需要明确字段来源和可信度，例如节点直接提供、从所属 Suite 继承、从关键字定义解析或输入格式不支持。缺失字段保持为空，不通过关键字名称猜测文件位置。
+
+MCP 默认保持只读，只返回附件引用和元数据，不像 RobotCode `--extract` 那样自动解码、复制或写入附件文件。
 
 ### v0.5：真实使用评估
 
@@ -392,26 +446,38 @@ Tree View 上线后，通过真实日志分析记录以下聚合指标：
 - 子树搜索是否减少跨测试或跨迭代的无关命中
 - 消息截断是否经常导致二次查询
 - 循环、retry 和重复 TRACE/INFO 是否仍是主要返回体积来源
+- 类型专属字段、关键字定义元数据和 HTML 附件引用的实际使用比例
+- 输入大小、解析时间、峰值内存、存储大小和失败恢复情况
 
 在积累足够使用记录后，再决定是否增加：
 
 - 按循环迭代或运行节点分组的搜索结果
 - 重复消息折叠及首次、末次样本
 - 单条长消息的分片读取
-- 持久化节点索引和更复杂的节点筛选
+- 更复杂的节点筛选和专用递归索引
+- 面向小型结果的一次性 `tree_snapshot(selector, max_depth)` 便捷视图
 
-这些能力不会提前写成固定接口，避免基于假设过度设计。结构化查询仍作为可选能力；`get_view` 保留自定义 budget 和 cursor 分页，`search_messages` 保留全局搜索和 cursor 分页。工具只提供数据与结构，不负责判断根因或建议模型下一步操作。
+`tree_snapshot` 即使增加，也只能作为有大小上限的便捷视图，不能替代分页 Tree API。结构化查询仍作为可选能力；`get_view` 保留自定义 budget 和 cursor 分页，`search_messages` 保留全局搜索和 cursor 分页。工具只提供数据与结构，不负责判断根因或建议模型下一步操作。
+
+### 明确不采用的 RobotCode 设计
+
+- 不把完整递归 `body` 作为数据库中的主存储结构
+- 不在一次 MCP 调用中默认返回完整 Test Tree
+- 不让结构化输出忽略深度和 budget 限制
+- 不先按 Test 状态删除原始节点，再从裁剪后的树生成视图
+- 不跳过 Suite Setup/Teardown
+- 不在只读查询中自动提取附件或写入文件
 
 ### 实施顺序
 
-1. 定义规范化节点类型、projection、cursor 和循环压缩契约。
-2. 增加深循环、失败迭代、条件分支、Continue On Failure 和 Teardown 失败测试夹具。
-3. 基于现有节点模型实现完整树索引、后代严重级别聚合和直接子节点展开。
-4. 实现 PASS 迭代压缩，并保留原始迭代的查询入口。
-5. 增加子树限定搜索和运行时调用路径。
-6. 补齐源码字段来源、继承规则和版本差异。
-7. 更新 MCP 文档和相关 Skill 能力说明。
-8. 根据真实调用记录决定是否引入持久化节点索引、高级分组和长消息读取能力。
+1. 增加不完整结果识别、分批节点/消息存储和失败回滚，先消除超大文件与半截 XML 的已知阻塞。
+2. 定义 append-only Tree Schema、类型专属字段、projection、cursor 和循环压缩契约。
+3. 增加深循环、失败迭代、完整 Suite/Test 生命周期、条件/异常分支、Continue On Failure 和运行级 ERROR 测试夹具。
+4. 实现完整树索引、后代严重级别聚合、直接子节点展开和 PASS 迭代压缩。
+5. 增加纯级别过滤、子树限定搜索、运行时调用路径和响应脱敏。
+6. 补齐源码字段、关键字定义元数据、附件引用及其来源规则。
+7. 更新 MCP 文档、Windows 宿主配置、健康检查和相关 Skill 能力说明。
+8. 用历史问题基线和新的真实调用记录评估性能，再决定高级索引、分组、长消息分片和 `tree_snapshot`。
 
 ---
 
