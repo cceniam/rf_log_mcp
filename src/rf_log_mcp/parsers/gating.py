@@ -16,6 +16,7 @@ from rf_log_mcp.constants import (
     XML_INPUT_PROFILE,
 )
 from rf_log_mcp.errors import (
+    IncompleteResultError,
     InvalidFileTypeError,
     InvalidJsonError,
     InvalidXmlError,
@@ -35,6 +36,32 @@ class ProbedInput:
     rpa: bool | None
     schemaversion: int | None
     input_profile: str
+
+
+@dataclass(frozen=True, slots=True)
+class FileSignature:
+    size: int
+    modified_ns: int
+
+
+def file_signature(path: str | Path) -> FileSignature:
+    stat = Path(path).expanduser().resolve().stat()
+    return FileSignature(size=stat.st_size, modified_ns=stat.st_mtime_ns)
+
+
+def ensure_file_unchanged(path: str | Path, before: FileSignature) -> None:
+    try:
+        after = file_signature(path)
+    except OSError as exc:
+        raise IncompleteResultError("Input result changed or disappeared while parsing.") from exc
+    if after != before:
+        raise IncompleteResultError("Input result changed while parsing; retry after it is stable.")
+
+
+def _tail_text(path: Path, size: int = 64 * 1024) -> str:
+    with path.open("rb") as stream:
+        stream.seek(max(0, path.stat().st_size - size))
+        return stream.read().decode("utf-8", errors="ignore")
 
 
 def sha256_file(path: Path) -> str:
@@ -61,12 +88,13 @@ def probe_xml_input(path: str | Path) -> ProbedInput:
         raise InvalidFileTypeError()
     if not source.exists():
         raise InvalidXmlError(f"Input file '{source}' does not exist.")
+    if not re.search(r"</robot\s*>\s*$", _tail_text(source), flags=re.IGNORECASE):
+        raise IncompleteResultError("Input XML is missing the closing </robot> element.")
 
     try:
-        parser = iterparse(source, events=("start",))
-        _, root = next(parser)
-        for _ in parser:
-            pass
+        with source.open("rb") as stream:
+            parser = iterparse(stream, events=("start",))
+            _, root = next(parser)
     except (ParseError, StopIteration) as exc:
         raise InvalidXmlError() from exc
 
@@ -118,6 +146,10 @@ def probe_json_input(path: str | Path) -> ProbedInput:
         raise InvalidFileTypeError("Only .json files are supported.")
     if not source.exists():
         raise InvalidJsonError(f"Input file '{source}' does not exist.")
+
+    tail = _tail_text(source).rstrip()
+    if not tail or tail[-1:] not in {"}", "]"}:
+        raise IncompleteResultError("Input JSON has no complete top-level closing delimiter.")
 
     try:
         with source.open("r", encoding="utf-8") as stream:

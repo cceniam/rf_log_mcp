@@ -32,6 +32,16 @@ def test_mcp_tool_call_and_resource(monkeypatch, tmp_path) -> None:
             {"run_id": parsed["run_id"], "view": "summary"},
         )
         assert summary["ok"] is True
+        _, tree = await app_module.mcp.call_tool(
+            "get_view",
+            {
+                "run_id": parsed["run_id"],
+                "view": "tree",
+                "projection": "failures",
+            },
+        )
+        assert tree["ok"] is True
+        assert tree["current_node"]["kind"] == "RUN"
         resource = await app_module.mcp.read_resource(
             f"rf://runs/{parsed['run_id']}/summary"
         )

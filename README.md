@@ -24,6 +24,7 @@
 - `summary`
 - `failure_path`
 - `step_window`
+- `tree`（按节点逐层展开，支持 `all` / `failures` / `warnings` 投影）
 
 通用返回字段：
 
@@ -50,16 +51,14 @@
 uv sync
 ```
 
-### 2. 推荐的 MCP 配置示例
+### 2. 推荐的 MCP 配置示例（Windows）
 
 ```json
 {
   "mcpServers": {
     "rf-log-mcp": {
-      "command": "uv",
+      "command": "D:\\project\\rf_log_mcp\\.venv\\Scripts\\python.exe",
       "args": [
-        "run",
-        "python",
         "-m",
         "rf_log_mcp"
       ]
@@ -80,13 +79,13 @@ uv build
 
 构建后生成：
 
-- `dist/rf_log_mcp-0.1.0-py3-none-any.whl`
-- `dist/rf_log_mcp-0.1.0.tar.gz`
+- `dist/rf_log_mcp-0.2.0-py3-none-any.whl`
+- `dist/rf_log_mcp-0.2.0.tar.gz`
 
 ### 安装 wheel
 
 ```bash
-uv pip install dist/rf_log_mcp-0.1.0-py3-none-any.whl
+uv pip install dist/rf_log_mcp-0.2.0-py3-none-any.whl
 ```
 
 安装后可直接启动：
@@ -114,8 +113,11 @@ rf-log-mcp
 {
   "mcpServers": {
     "rf-log-mcp": {
-      "command": "D:\\project\\rf_log_mcp\\.venv\\Scripts\\rf-log-mcp.exe",
-      "args": []
+      "command": "D:\\project\\rf_log_mcp\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "rf_log_mcp"
+      ]
     }
   }
 }
@@ -185,6 +187,37 @@ search_messages(run_id=1, query="timeout")
 ```
 
 `search_messages` 按普通文本匹配。`%`、`_`、`\` 会作为字面量处理，不会被当成 SQL LIKE 通配符。
+
+### Tree View：按需展开执行树
+
+从运行根开始展开：
+
+```text
+get_view(run_id=1, view="tree", projection="failures")
+```
+
+继续展开返回节点：
+
+```text
+get_view(
+  run_id=1,
+  view="tree",
+  selector="s1-t2",
+  projection="all",
+  page_size=25
+)
+```
+
+- `all` 返回全部直接子节点。
+- `failures` 只返回失败节点或包含失败后代的节点。
+- `warnings` 返回 WARN、ERROR、FAIL 节点或包含这些后代的节点。
+- 连续 25 个及以上的成功 `ITERATION` 会返回为 `ITERATION_GROUP`；使用其
+  `expand_selector` 可以分页读取原始迭代。
+- `next_cursor` 与 `run_id`、`selector`、`projection` 和顺序绑定，不能跨查询复用。
+
+Tree View 会返回运行根、Suite/Test Setup 与 Teardown、控制流、消息和运行级错误。
+类型专属字段仅在非空时返回，例如关键字的 `args` / `assign`、IF 的 `condition`、
+FOR 的变量和值，以及 VAR 的作用域。
 
 ---
 
@@ -301,7 +334,10 @@ Tree View 用于理解 Suite、Test、Keyword、控制流和消息之间的结�
 
 以上问题改变了原先“没有性能证据前不增加持久化节点索引”的前提：普通日志仍可先使用内存索引，但超大日志已经证明不能继续把完整运行保存为单个 JSON 字段。
 
-### v0.2：输入可靠性与 Tree Projection MVP
+### v0.2：输入可靠性与 Tree Projection MVP（已于 2026-07-21 实现）
+
+实现状态：以下输入检测、规范化分表、Tree Projection、绑定 cursor、类型专属字段、
+迭代压缩和精确 selector 错误均已落地；后续兼容性修复继续在 v0.2.x 完成。
 
 #### 输入与存储前置修复
 

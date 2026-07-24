@@ -64,6 +64,14 @@ class StepWindowPayload(BasePayload):
     next_cursor: str | None = None
 
 
+class TreePayload(BasePayload):
+    selector: str | None = None
+    projection: str
+    current_node: dict[str, Any]
+    items: list[dict[str, Any]]
+    next_cursor: str | None = None
+
+
 class SearchMessagesPayload(BasePayload):
     query: str
     level: str | None = None

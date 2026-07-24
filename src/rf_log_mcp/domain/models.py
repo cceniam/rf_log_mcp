@@ -35,6 +35,18 @@ class NodeRecord:
     end_time: str | None
     elapsed_ms: float | None
     tags: list[str] = field(default_factory=list)
+    args: list[str] = field(default_factory=list)
+    assign: list[str] = field(default_factory=list)
+    flavor: str | None = None
+    variables: list[str] = field(default_factory=list)
+    values: list[str] = field(default_factory=list)
+    condition: str | None = None
+    patterns: list[str] = field(default_factory=list)
+    pattern_type: str | None = None
+    variable_name: str | None = None
+    variable_value: list[str] = field(default_factory=list)
+    scope: str | None = None
+    separator: str | None = None
     sequence: int = 0
     ref_uri: str = ""
 
@@ -55,9 +67,11 @@ class MessageRecord:
 @dataclass(slots=True)
 class ErrorRecord:
     id: str
+    parent_id: str | None
     level: str
     message: str
     timestamp: str | None
+    sequence: int
     ref_uri: str
 
 
@@ -92,7 +106,16 @@ class NormalizedRun:
             statistics=data["statistics"],
             nodes=[NodeRecord(**item) for item in data["nodes"]],
             messages=[MessageRecord(**item) for item in data["messages"]],
-            errors=[ErrorRecord(**item) for item in data["errors"]],
+            errors=[
+                ErrorRecord(
+                    parent_id="run",
+                    sequence=len(data["nodes"]) + len(data["messages"]) + index + 1,
+                    **item,
+                )
+                if "parent_id" not in item
+                else ErrorRecord(**item)
+                for index, item in enumerate(data["errors"])
+            ],
         )
 
     @property

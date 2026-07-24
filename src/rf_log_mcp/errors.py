@@ -33,6 +33,14 @@ class InvalidJsonError(RfLogMcpError):
         super().__init__("INVALID_JSON", message)
 
 
+class IncompleteResultError(RfLogMcpError):
+    def __init__(
+        self,
+        message: str = "Input result is incomplete or is still being written.",
+    ) -> None:
+        super().__init__("INCOMPLETE_RESULT", message)
+
+
 class UnsupportedInputVersionError(RfLogMcpError):
     def __init__(self, message: str) -> None:
         super().__init__("UNSUPPORTED_INPUT_VERSION", message)
@@ -56,6 +64,29 @@ class InvalidCursorError(RfLogMcpError):
 class TestNotFoundError(RfLogMcpError):
     def __init__(self, test_id: str) -> None:
         super().__init__("TEST_NOT_FOUND", f"Test '{test_id}' does not exist.")
+
+
+class MissingSelectorError(RfLogMcpError):
+    def __init__(self) -> None:
+        super().__init__("MISSING_SELECTOR", "This view requires a selector.")
+
+
+class NodeNotFoundError(RfLogMcpError):
+    def __init__(self, node_id: str) -> None:
+        super().__init__("NODE_NOT_FOUND", f"Node '{node_id}' does not exist.")
+
+
+class NodeOutsideTestError(RfLogMcpError):
+    def __init__(self, node_id: str) -> None:
+        super().__init__(
+            "NODE_OUTSIDE_TEST",
+            f"Node '{node_id}' does not belong to a test and cannot be used for this view.",
+        )
+
+
+class InvalidProjectionError(RfLogMcpError):
+    def __init__(self, projection: str) -> None:
+        super().__init__("INVALID_PROJECTION", f"Projection '{projection}' is not supported.")
 
 
 class InvalidQueryError(RfLogMcpError):

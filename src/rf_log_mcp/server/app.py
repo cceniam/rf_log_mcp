@@ -16,8 +16,19 @@ from rf_log_mcp.domain.schemas import (
     ParseResultPayload,
     TestResourcePayload,
 )
-from rf_log_mcp.errors import InvalidQueryError, InvalidViewError, RfLogMcpError, TestNotFoundError
-from rf_log_mcp.parsers.gating import probe_input, sha256_file
+from rf_log_mcp.errors import (
+    InvalidQueryError,
+    InvalidViewError,
+    MissingSelectorError,
+    RfLogMcpError,
+    TestNotFoundError,
+)
+from rf_log_mcp.parsers.gating import (
+    ensure_file_unchanged,
+    file_signature,
+    probe_input,
+    sha256_file,
+)
 from rf_log_mcp.parsers.json_adapter import parse_output_json
 from rf_log_mcp.parsers.xml_adapter import parse_output_xml
 from rf_log_mcp.storage.sqlite_store import RunStore
@@ -26,6 +37,7 @@ from rf_log_mcp.views import (
     build_search_payload,
     build_step_window,
     build_summary,
+    build_tree,
     estimate_tokens,
 )
 
@@ -37,15 +49,24 @@ class RfLogService:
         self.store = store
 
     def parse_result(self, path: str, force_rebuild: bool = False) -> dict[str, Any]:
+        source = Path(path).expanduser().resolve()
+        try:
+            before = file_signature(source)
+        except OSError:
+            # Preserve the existing format-specific missing-file error contract.
+            probe_input(source)
+            raise  # pragma: no cover - probe_input always raises here
         probed = probe_input(path)
         content_hash = sha256_file(probed.path)
+        ensure_file_unchanged(probed.path, before)
         existing_run_id = self.store.get_run_id_by_hash(content_hash)
         cached = existing_run_id is not None
         if cached and not force_rebuild:
             run = self.store.get_run(existing_run_id)
         else:
             parser = parse_output_json if probed.source_format == "json" else parse_output_xml
-            run = parser(probed)
+            run = parser(probed, content_hash=content_hash)
+            ensure_file_unchanged(probed.path, before)
             run_id = self.store.put_run(run, replace_existing=force_rebuild)
             run = self.store.get_run(run_id)
         payload = ParseResultPayload(
@@ -59,7 +80,7 @@ class RfLogService:
             generated=run.metadata.generated,
             schemaversion=run.metadata.schemaversion,
             cached=cached and not force_rebuild,
-            available_views=["summary", "failure_path", "step_window"],
+            available_views=["summary", "failure_path", "step_window", "tree"],
             resource_uris=[
                 f"rf://runs/{run.run_id}/summary",
             ]
@@ -76,9 +97,10 @@ class RfLogService:
         cursor: str | None = None,
         budget: int = DEFAULT_BUDGET,
         page_size: int | None = None,
+        projection: str = "all",
     ) -> dict[str, Any]:
         resolved_run_id = self.store.resolve_run_ref(run_id)
-        if view not in {"summary", "failure_path", "step_window"}:
+        if view not in {"summary", "failure_path", "step_window", "tree"}:
             raise InvalidViewError(view)
         cacheable = view == "failure_path"
         if cacheable:
@@ -95,12 +117,21 @@ class RfLogService:
             ).model_dump()
         elif view == "failure_path":
             payload = build_failure_path(run, selector=selector, budget=budget).model_dump()
-        else:
+        elif view == "step_window":
             if not selector:
-                raise TestNotFoundError("<missing-selector>")
+                raise MissingSelectorError()
             payload = build_step_window(
                 run,
                 selector=selector,
+                cursor=cursor,
+                budget=budget,
+                page_size=page_size or DEFAULT_PAGE_SIZE,
+            ).model_dump()
+        else:
+            payload = build_tree(
+                run,
+                selector=selector,
+                projection=projection,
                 cursor=cursor,
                 budget=budget,
                 page_size=page_size or DEFAULT_PAGE_SIZE,
@@ -211,6 +242,7 @@ def get_view(
     cursor: str | None = None,
     budget: int = DEFAULT_BUDGET,
     page_size: int | None = None,
+    projection: str = "all",
 ) -> dict[str, Any]:
     try:
         return SERVICE.get_view(
@@ -220,6 +252,7 @@ def get_view(
             cursor=cursor,
             budget=budget,
             page_size=page_size,
+            projection=projection,
         )
     except RfLogMcpError as error:
         LOGGER.warning("get_view failed: %s", error.message)
