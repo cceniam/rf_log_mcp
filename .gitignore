@@ -1,0 +1,15 @@
+.venv/
+venv/
+.pytest_cache/
+.rf_log_mcp/
+.planning/
+dist/
+build/
+*.egg-info/
+*.dist-info/
+__pycache__/
+*.py[cod]
+*.sqlite3
+*.db
+.coverage
+htmlcov/

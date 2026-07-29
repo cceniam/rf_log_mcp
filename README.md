@@ -1,0 +1,145 @@
+# rf-log-mcp
+
+Robot Framework result analysis MCP server reconstructed from the 0.1.0 wheel
+and improved using real UniSystem execution logs.
+
+## MCP tools
+
+- `parse_result`: parse and index Robot Framework XML or JSON results.
+- `index_result`: two-stage indexing; fast mode streams bounded metadata and
+  deep mode materializes the complete execution model only when needed.
+- `analyze_result`: parse and diagnose a result in one call, including semantic
+  failure clusters, root-cause incidents, timeline, cascade chains, validation
+  matrix, variable lineage, artifacts, and source references. Supports
+  `triage`, `root_cause`, `audit`, and `full` modes.
+- `scan_results`: fast directory-level triage before choosing files for full
+  parsing.
+- `get_view`: read `summary`, `failure_evidence`, `validation_gaps`,
+  `artifact_manifest`, `source_references`, `failure_group`, `incident`,
+  `incidents`, `timeline`, `validation_matrix`, `data_lineage`,
+  `three_way_comparison`, `failure_path`, or `step_window`.
+- `diagnose_failures`: group effective leaf failures while excluding expected
+  failures handled by a passing Robot keyword.
+- `search_messages`: search indexed Robot messages.
+- `query_events`: jointly query nodes and messages by text, level, status,
+  phase, kind, keyword, variable, test, and sequence range.
+- `compare_runs`: report new, persistent, and resolved incidents and validation
+  gaps plus the first semantically aligned divergence.
+- `batch_analyze`: deeply analyze the latest result in each directory and
+  aggregate recurring incidents across files. Selection can use `latest`,
+  `latest_valid`, `latest_pass`, `latest_fail`, or `all`.
+- `analyze_run_series`: report chronological status transitions and recurring
+  incidents across executions.
+- `inspect_artifact`: type-aware inspection for PDF, ZIP, JSON, CSV/TSV, XML,
+  and text artifacts.
+- `snapshot_artifacts`: persist bounded artifact summaries and SHA-256 evidence
+  so cleanup after a run does not erase all provenance.
+- `get_incident` / `get_failure_group`: retrieve stable evidence objects by ID.
+- `get_evidence_pack`: retrieve a compact, drillable evidence bundle for one
+  incident.
+- `analyze_source_coverage`: map active Robot `CHECK` assertions to runtime
+  execution and ineffective or missing validation.
+- `get_rule_catalog`: inspect bundled and externally configured deterministic
+  diagnostic rules.
+
+## Notable 0.3.0 improvements
+
+- Scans an entire result directory in one MCP call and identifies malformed
+  files, failed runs, passing runs with internal FAIL messages, unstable
+  repeated-run groups, and latest results.
+- Supports `latest_only`, pagination, and response budgets during directory
+  triage.
+- Avoids a full XML probe pass and reuses the service-computed content hash
+  during full parsing.
+
+- Preserves keyword arguments, assignments, execution phase, and handled-failure
+  state in the normalized model.
+- Groups duplicate effective leaf failures and reports their test impact.
+- Separates suite-level failures from test-local failures and ranks broad-impact
+  causes first.
+- Guarantees that `step_window` retains the selected node when enforcing a token
+  budget.
+- Compacts suite/tag statistics so `summary` can honor its response budget on
+  large runs.
+
+## Notable 0.4.0 improvements
+
+- Groups dynamic assertion messages by business field and difference shape.
+  Whitespace-only differences remain separate from suspected parser column
+  shifts, while complete occurrences remain available through
+  `failure_evidence`.
+- Reconstructs the latest values of variables referenced by a failing
+  assertion within the same loop iteration.
+- Audits validation effectiveness and reports `EMPTY_EQUALS_EMPTY`,
+  `PARSE_FAILED_THEN_SKIPPED`, and `REQUIRED_OPERAND_EMPTY` instead of treating
+  a Robot PASS as sufficient evidence.
+- Extracts absolute artifact paths from arguments and messages, then reports
+  current existence, size, modification time, and evidence references without
+  parsing large artifacts by default.
+- Captures native Robot test source locations. With `source_path`,
+  `analyze_result` also resolves local Robot keyword definitions and Python
+  calls embedded in `Evaluate`, including one level of relevant internal
+  helper calls.
+- Keeps every failure-cluster and validation-gap summary in the default
+  1,200-token response. Repeated examples and secondary evidence are removed
+  first and remain queryable through detailed views.
+
+## Notable 0.5.0 improvements
+
+- Separates symptom groups (`group_id`) from root-cause incidents
+  (`incident_id`). Related parser column shifts and repeated connection
+  symptoms are aggregated without hiding the original failure groups.
+- Identifies the first anomalous producer, builds a chronological failure/gap
+  timeline, and links explicit cascade incidents to earlier root incidents.
+- Produces a per-field validation coverage matrix, including planned,
+  effectively executed, failed, vacuous, and skipped checks plus same-source
+  oracle warnings.
+- Traces variables backward through iteration-scoped assignments and expression
+  dependencies. Python source tracing now follows relevant internal calls
+  recursively and returns `depth` plus `call_path`.
+- Reports artifact lifecycle state and provides an explicit
+  artifact-observation / parsed-value / system-value comparison view.
+- Adds a shared `AnalysisContext`: node ancestry, descendants, messages,
+  iterations, and assignment histories are built once. Derived analysis is
+  cached, unchanged file paths bypass repeated SHA-256 work, and SQLite
+  connections are closed after each operation.
+- Token targets are soft. The service removes expandable evidence first, sets
+  `target_exceeded` when necessary, and never deletes returned incident or
+  validation-gap summaries just to meet a number.
+
+## Notable 0.1.1 improvements
+
+- Adds a conservative incident causal graph. Every causal edge states its
+  evidence; competing roots and unexplained symptoms remain visible.
+- Moves diagnostic signatures into versioned JSON rules and supports optional
+  external rule files through `RF_LOG_MCP_RULES`.
+- Compares active Robot source validation with runtime assertions, including
+  conditional checks that never ran and empty-equals-empty false passes.
+- Adds assignment provenance (`artifact_parsed`, `system_api`, `derived`, or
+  runtime), first actionable run divergence, and incident evidence packs.
+- Persists lightweight artifact snapshots, analyzes run histories, and avoids
+  accidentally selecting a newer malformed or empty output through
+  `latest_valid`.
+- Adds fast/deep two-stage indexing, persistent versioned derived-analysis
+  cache, SQLite FTS5 trigram message search, and structural indexes.
+- Keeps token reduction evidence-first: repeated examples are compacted before
+  root incidents, validation gaps, causal uncertainty, or drill-down URIs.
+
+## 0.1.0 to 0.1.1
+
+| Area | 0.1.0 | 0.1.1 |
+|---|---|---|
+| Entry analysis | Parse, summary, failure path, step window, message search | Fast/deep indexing plus single-call diagnosis and evidence packs |
+| Root-cause model | Raw failure navigation | Stable incidents, declarative rules, causal graph, competing roots |
+| Validation | Robot status only | Source-plan/runtime mapping and false-pass/skipped-check detection |
+| Evidence | Log nodes/messages | Provenance, deep source calls, artifact snapshots and three-way values |
+| Multiple runs | None | First divergence, latest-valid selection, directory series and trends |
+| Query | Message `%LIKE%` search | FTS5 message search and structured node/message query |
+| Performance | Repeated scans and reconstruction | Streaming fast index, shared indexes, persistent versioned cache |
+| Token behavior | Per-view trimming | Soft targets preserving causes, gaps, uncertainty, and drill-down URIs |
+
+Run with:
+
+```powershell
+python -m rf_log_mcp
+```

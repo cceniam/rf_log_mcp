@@ -1,0 +1,69 @@
+{
+  "version": "2026.07.29",
+  "rules": [
+    {
+      "id": "connection.ldap_server_missing",
+      "priority": 100,
+      "patterns": ["ldap server does not exist"],
+      "classification": "connection",
+      "family": "ldap_server_missing",
+      "title": "LDAP服务器不存在或不可达",
+      "confidence": 0.98
+    },
+    {
+      "id": "connection.authentication_failed",
+      "priority": 95,
+      "patterns": ["authentication failed"],
+      "classification": "connection",
+      "family": "authentication_failed",
+      "title": "认证失败",
+      "confidence": 0.96
+    },
+    {
+      "id": "connection.port_unreachable",
+      "priority": 94,
+      "patterns": ["port\\s*22", "connection refused|timed out|timeout"],
+      "match": "all",
+      "classification": "connection",
+      "family": "port_unreachable",
+      "title": "目标管理连接端口不可达",
+      "confidence": 0.95
+    },
+    {
+      "id": "connection.generic",
+      "priority": 80,
+      "patterns": ["connection error|connection not open"],
+      "classification": "connection",
+      "family": "connection_error",
+      "title": "连接或登录失败",
+      "confidence": 0.92
+    },
+    {
+      "id": "parsing.byte_indices",
+      "priority": 90,
+      "patterns": ["byte indices must be integers or slices"],
+      "classification": "parsing",
+      "family": "unexpected_bytes_payload",
+      "title": "返回值类型异常导致表达式解析失败",
+      "confidence": 0.98
+    },
+    {
+      "id": "cascade.none_subscript",
+      "priority": 88,
+      "patterns": ["is none.*not subscriptable|resolving variable.*typeerror"],
+      "classification": "cascade",
+      "family": "invalid_upstream_value",
+      "title": "上游返回值无效引发级联错误",
+      "confidence": 0.9
+    },
+    {
+      "id": "service.busy",
+      "priority": 70,
+      "patterns": ["service.*busy|resource.*busy|状态冲突"],
+      "classification": "service_busy",
+      "family": "service_busy",
+      "title": "服务忙或状态冲突",
+      "confidence": 0.9
+    }
+  ]
+}
