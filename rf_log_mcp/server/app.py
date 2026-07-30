@@ -50,8 +50,19 @@ from rf_log_mcp.diagnostics import (
 )
 from rf_log_mcp.rule_engine import load_rule_engine
 from rf_log_mcp.source_validation import build_source_validation_coverage
-from rf_log_mcp.errors import InvalidQueryError, InvalidViewError, RfLogMcpError, TestNotFoundError
-from rf_log_mcp.parsers.gating import probe_input, sha256_file
+from rf_log_mcp.errors import (
+    InvalidQueryError,
+    InvalidViewError,
+    MissingSelectorError,
+    RfLogMcpError,
+    TestNotFoundError,
+)
+from rf_log_mcp.parsers.gating import (
+    ensure_file_unchanged,
+    file_signature,
+    probe_input,
+    sha256_file,
+)
 from rf_log_mcp.parsers.json_adapter import parse_output_json
 from rf_log_mcp.parsers.xml_adapter import parse_output_xml
 from rf_log_mcp.scanner import scan_result_directory, scan_result_file
@@ -62,6 +73,7 @@ from rf_log_mcp.views import (
     build_search_payload,
     build_step_window,
     build_summary,
+    build_tree,
     decode_cursor,
     encode_cursor,
     estimate_tokens,
@@ -75,7 +87,7 @@ class RfLogService:
         self.store = store
         self._contexts: OrderedDict[int, AnalysisContext] = OrderedDict()
         self._context_cache_size = 8
-        self._path_cache: OrderedDict[str, tuple[int, int, int]] = OrderedDict()
+        self._path_cache: OrderedDict[str, tuple[int, int, int, str]] = OrderedDict()
         self._path_cache_size = 64
 
     def close(self) -> None:
@@ -127,6 +139,7 @@ class RfLogService:
                 "three_way_comparison",
                 "failure_path",
                 "step_window",
+                "tree",
             ],
             resource_uris=[
                 f"rf://runs/{run.run_id}/summary",
@@ -138,21 +151,30 @@ class RfLogService:
 
     def parse_result(self, path: str, force_rebuild: bool = False) -> dict[str, Any]:
         candidate = Path(path).expanduser().resolve()
-        stat = candidate.stat()
+        try:
+            before = file_signature(candidate)
+        except OSError:
+            probe_input(candidate)
+            raise
         path_key = os.path.normcase(str(candidate))
         cached_path = self._path_cache.get(path_key)
+        content_hash: str | None = None
         if (
             not force_rebuild
             and cached_path is not None
-            and cached_path[:2] == (stat.st_mtime_ns, stat.st_size)
+            and cached_path[:2] == (before.modified_ns, before.size)
         ):
-            self._path_cache.move_to_end(path_key)
-            run = self.store.get_run(cached_path[2])
-            return self._parse_result_payload(run, cached=True)
+            content_hash = sha256_file(candidate)
+            ensure_file_unchanged(candidate, before)
+            if content_hash == cached_path[3]:
+                self._path_cache.move_to_end(path_key)
+                run = self.store.get_run(cached_path[2])
+                return self._parse_result_payload(run, cached=True)
         probed = probe_input(path)
         existing_run_id: int | None = None
-        content_hash: str | None = None
-        content_hash = sha256_file(probed.path)
+        if content_hash is None:
+            content_hash = sha256_file(probed.path)
+            ensure_file_unchanged(probed.path, before)
         probed.content_hash = content_hash
         existing_run_id = self.store.get_run_id_by_hash(content_hash)
         cached = existing_run_id is not None
@@ -166,6 +188,11 @@ class RfLogService:
                 probed.content_hash = run.content_hash
                 parser = parse_output_json if probed.source_format == "json" else parse_output_xml
                 run = parser(probed)
+                ensure_file_unchanged(
+                    probed.path,
+                    before,
+                    expected_hash=content_hash,
+                )
                 run_id = self.store.put_run(run, replace_existing=True)
                 self._invalidate_context(run_id)
                 run = self.store.get_run(run_id)
@@ -173,10 +200,20 @@ class RfLogService:
         else:
             parser = parse_output_json if probed.source_format == "json" else parse_output_xml
             run = parser(probed)
+            ensure_file_unchanged(
+                probed.path,
+                before,
+                expected_hash=content_hash,
+            )
             run_id = self.store.put_run(run, replace_existing=force_rebuild)
             self._invalidate_context(run_id)
             run = self.store.get_run(run_id)
-        self._path_cache[path_key] = (stat.st_mtime_ns, stat.st_size, int(run.run_id or 0))
+        self._path_cache[path_key] = (
+            before.modified_ns,
+            before.size,
+            int(run.run_id or 0),
+            content_hash,
+        )
         self._path_cache.move_to_end(path_key)
         while len(self._path_cache) > self._path_cache_size:
             self._path_cache.popitem(last=False)
@@ -414,6 +451,7 @@ class RfLogService:
         cursor: str | None = None,
         budget: int = DEFAULT_BUDGET,
         page_size: int | None = None,
+        projection: str = "all",
     ) -> dict[str, Any]:
         resolved_run_id = self.store.resolve_run_ref(run_id)
         if view not in {
@@ -433,6 +471,7 @@ class RfLogService:
             "three_way_comparison",
             "failure_path",
             "step_window",
+            "tree",
         }:
             raise InvalidViewError(view)
         cacheable = view == "failure_path"
@@ -440,8 +479,12 @@ class RfLogService:
             cached = self.store.get_cached_view(resolved_run_id, view, selector, budget)
             if cached is not None and "message_truncated" in cached:
                 return cached
-        context = self._context(resolved_run_id)
-        run = context.run
+        run = self.store.get_run(resolved_run_id)
+        context = (
+            self._context(resolved_run_id)
+            if view in {"failure_evidence", "validation_gaps", "source_references"}
+            else None
+        )
         if view == "summary":
             payload = build_summary(
                 run,
@@ -450,6 +493,7 @@ class RfLogService:
                 page_size=page_size or 10,
             ).model_dump()
         elif view == "failure_evidence":
+            assert context is not None
             payload = build_failure_evidence(
                 run,
                 cursor=cursor,
@@ -459,7 +503,17 @@ class RfLogService:
             ).model_dump()
         elif view == "failure_path":
             payload = build_failure_path(run, selector=selector, budget=budget).model_dump()
+        elif view == "tree":
+            payload = build_tree(
+                run,
+                selector=selector,
+                projection=projection,
+                cursor=cursor,
+                budget=budget,
+                page_size=page_size or DEFAULT_PAGE_SIZE,
+            ).model_dump()
         elif view == "validation_gaps":
+            assert context is not None
             payload = build_validation_gaps(
                 run,
                 budget=budget,
@@ -468,6 +522,7 @@ class RfLogService:
         elif view == "artifact_manifest":
             payload = build_artifact_manifest(run, budget=budget).model_dump()
         elif view == "source_references":
+            assert context is not None
             failure_groups = build_failure_evidence(
                 run,
                 budget=max(budget, 4000),
@@ -563,7 +618,7 @@ class RfLogService:
             payload["estimated_tokens"] = estimate_tokens(payload)
         else:
             if not selector:
-                raise TestNotFoundError("<missing-selector>")
+                raise MissingSelectorError()
             payload = build_step_window(
                 run,
                 selector=selector,
@@ -2041,6 +2096,7 @@ def get_view(
     cursor: str | None = None,
     budget: int = DEFAULT_BUDGET,
     page_size: int | None = None,
+    projection: str = "all",
 ) -> dict[str, Any]:
     try:
         return SERVICE.get_view(
@@ -2050,6 +2106,7 @@ def get_view(
             cursor=cursor,
             budget=budget,
             page_size=page_size,
+            projection=projection,
         )
     except RfLogMcpError as error:
         LOGGER.warning("get_view failed: %s", error.message)

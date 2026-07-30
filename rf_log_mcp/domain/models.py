@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -39,8 +39,17 @@ class NodeRecord:
     ref_uri: str = ""
     args: list[str] = field(default_factory=list)
     assign: list[str] = field(default_factory=list)
+    flavor: str | None = None
+    variables: list[str] = field(default_factory=list)
+    values: list[str] = field(default_factory=list)
     phase: str = "SUITE"
     condition: str | None = None
+    patterns: list[str] = field(default_factory=list)
+    pattern_type: str | None = None
+    variable_name: str | None = None
+    variable_value: list[str] = field(default_factory=list)
+    scope: str | None = None
+    separator: str | None = None
     handled_failure: bool = False
     source: str | None = None
     line: int | None = None
@@ -66,6 +75,8 @@ class ErrorRecord:
     message: str
     timestamp: str | None
     ref_uri: str
+    parent_id: str | None = "run"
+    sequence: int = 0
 
 
 @dataclass(slots=True)
@@ -77,30 +88,6 @@ class NormalizedRun:
     nodes: list[NodeRecord]
     messages: list[MessageRecord]
     errors: list[ErrorRecord]
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> NormalizedRun:
-        metadata = dict(data["metadata"])
-        metadata.setdefault("source_name", "")
-        metadata.setdefault("source_format", "xml")
-        metadata.setdefault("schemaversion", None)
-        run_id = data["run_id"]
-        content_hash = data.get("content_hash")
-        if content_hash is None and isinstance(run_id, str):
-            content_hash = run_id
-            run_id = None
-        return cls(
-            run_id=run_id,
-            content_hash=content_hash or "",
-            metadata=RunMetadata(**metadata),
-            statistics=data["statistics"],
-            nodes=[NodeRecord(**item) for item in data["nodes"]],
-            messages=[MessageRecord(**item) for item in data["messages"]],
-            errors=[ErrorRecord(**item) for item in data["errors"]],
-        )
 
     @property
     def test_nodes(self) -> list[NodeRecord]:

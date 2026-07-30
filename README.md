@@ -17,7 +17,9 @@ and improved using real UniSystem execution logs.
 - `get_view`: read `summary`, `failure_evidence`, `validation_gaps`,
   `artifact_manifest`, `source_references`, `failure_group`, `incident`,
   `incidents`, `timeline`, `validation_matrix`, `data_lineage`,
-  `three_way_comparison`, `failure_path`, or `step_window`.
+  `three_way_comparison`, `failure_path`, `step_window`, or `tree`. The tree
+  view supports `all`, `failures`, and `warnings` projections, query-bound
+  cursors, and expandable compression of long successful iteration runs.
 - `diagnose_failures`: group effective leaf failures while excluding expected
   failures handled by a passing Robot keyword.
 - `search_messages`: search indexed Robot messages.
@@ -124,6 +126,19 @@ and improved using real UniSystem execution logs.
   cache, SQLite FTS5 trigram message search, and structural indexes.
 - Keeps token reduction evidence-first: repeated examples are compacted before
   root incidents, validation gaps, causal uncertainty, or drill-down URIs.
+- Absorbs the GitHub 0.2.0 execution-tree model while retaining the diagnostic
+  extensions: RUN-root navigation, IF/FOR/TRY/VAR details, failure/warning
+  projections, iteration grouping, and cursor integrity.
+- Uses `runs`, `nodes`, `messages`, and `errors` as the only run-data source;
+  removes the duplicated full-run payload and redundant test table while
+  retaining FTS, artifact snapshots, view cache, and analysis cache.
+- Rejects obsolete databases with explicit rebuild guidance instead of
+  carrying migration branches. Detects incomplete or changing XML/JSON inputs
+  before committing a run, and reports precise selector errors.
+- Keeps lightweight views lightweight: `summary`, `tree`, `failure_path`, and
+  `step_window` no longer build diagnostic ancestry and assignment indexes.
+  Node detail and diagnostic JSON stores only meaningful fields using compact
+  encoding; full analysis still materializes and reuses `AnalysisContext` on demand.
 
 ## 0.1.0 to 0.1.1
 
@@ -142,4 +157,10 @@ Run with:
 
 ```powershell
 python -m rf_log_mcp
+```
+
+PDF text extraction is optional. Install it only when needed:
+
+```powershell
+python -m pip install "rf-log-mcp[pdf]"
 ```

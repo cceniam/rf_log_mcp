@@ -5,15 +5,68 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import OrderedDict
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from threading import RLock
-from typing import Any
+from typing import Any, TypeVar
 
 from rf_log_mcp.constants import DEFAULT_CACHE_SIZE
-from rf_log_mcp.domain.models import NormalizedRun
-from rf_log_mcp.errors import RunNotFoundError
+from rf_log_mcp.domain.models import (
+    ErrorRecord,
+    MessageRecord,
+    NodeRecord,
+    NormalizedRun,
+    RunMetadata,
+)
+from rf_log_mcp.errors import IncompatibleDatabaseError, RunNotFoundError
 from rf_log_mcp.parsers.gating import sha256_file
+
+_T = TypeVar("_T")
+_WRITE_BATCH_SIZE = 1000
+
+
+def _json_dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _batched(values: Iterable[_T], size: int = _WRITE_BATCH_SIZE) -> Iterator[list[_T]]:
+    batch: list[_T] = []
+    for value in values:
+        batch.append(value)
+        if len(batch) >= size:
+            yield batch
+            batch = []
+    if batch:
+        yield batch
+
+
+def _node_details(node: NodeRecord) -> dict[str, Any]:
+    values = {
+        "args": node.args,
+        "assign": node.assign,
+        "flavor": node.flavor,
+        "variables": node.variables,
+        "values": node.values,
+        "condition": node.condition,
+        "patterns": node.patterns,
+        "pattern_type": node.pattern_type,
+        "variable_name": node.variable_name,
+        "variable_value": node.variable_value,
+        "scope": node.scope,
+        "separator": node.separator,
+    }
+    return {key: value for key, value in values.items() if value not in (None, [], "")}
+
+
+def _node_diagnostics(node: NodeRecord) -> dict[str, Any]:
+    values = {
+        "phase": node.phase if node.phase != "SUITE" else None,
+        "handled_failure": True if node.handled_failure else None,
+        "source": node.source,
+        "line": node.line,
+    }
+    return {key: value for key, value in values.items() if value is not None}
 
 
 class RunStore:
@@ -29,6 +82,7 @@ class RunStore:
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.db_path)
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
     @contextmanager
@@ -46,7 +100,14 @@ class RunStore:
 
     def _initialize(self) -> None:
         with self._connection() as connection:
-            self._migrate_legacy_schema(connection)
+            existing_tables = {
+                row["name"]
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if "runs" in existing_tables:
+                self._validate_schema(connection)
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS runs (
@@ -58,20 +119,14 @@ class RunStore:
                     source_format TEXT NOT NULL,
                     generator TEXT NOT NULL,
                     generated TEXT,
+                    generation_time TEXT,
+                    rpa INTEGER,
                     schemaversion INTEGER,
-                    payload_json TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS tests (
-                    run_id INTEGER NOT NULL,
-                    test_id TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    longname TEXT NOT NULL,
-                    status TEXT,
-                    message TEXT,
-                    tags_json TEXT NOT NULL,
-                    ref_uri TEXT NOT NULL,
-                    PRIMARY KEY (run_id, test_id)
+                    statistics_json TEXT NOT NULL DEFAULT '{}',
+                    node_count INTEGER NOT NULL DEFAULT 0,
+                    message_count INTEGER NOT NULL DEFAULT 0,
+                    error_count INTEGER NOT NULL DEFAULT 0,
+                    complete INTEGER NOT NULL DEFAULT 1
                 );
 
                 CREATE TABLE IF NOT EXISTS messages (
@@ -82,9 +137,47 @@ class RunStore:
                     level TEXT NOT NULL,
                     message TEXT NOT NULL,
                     timestamp TEXT,
+                    html INTEGER NOT NULL DEFAULT 0,
                     sequence INTEGER NOT NULL,
                     ref_uri TEXT NOT NULL,
                     PRIMARY KEY (run_id, message_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS nodes (
+                    run_id INTEGER NOT NULL,
+                    node_id TEXT NOT NULL,
+                    parent_id TEXT,
+                    owner_test_id TEXT,
+                    kind TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    longname TEXT,
+                    status TEXT,
+                    message TEXT,
+                    keyword_type TEXT,
+                    libname TEXT,
+                    start_time TEXT,
+                    end_time TEXT,
+                    elapsed_ms REAL,
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    sequence INTEGER NOT NULL,
+                    details_json TEXT NOT NULL,
+                    diagnostics_json TEXT NOT NULL DEFAULT '{}',
+                    ref_uri TEXT NOT NULL,
+                    PRIMARY KEY (run_id, node_id),
+                    FOREIGN KEY (run_id) REFERENCES runs(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS errors (
+                    run_id INTEGER NOT NULL,
+                    error_id TEXT NOT NULL,
+                    parent_id TEXT,
+                    level TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    timestamp TEXT,
+                    sequence INTEGER NOT NULL,
+                    ref_uri TEXT NOT NULL,
+                    PRIMARY KEY (run_id, error_id),
+                    FOREIGN KEY (run_id) REFERENCES runs(id) ON DELETE CASCADE
                 );
 
                 CREATE TABLE IF NOT EXISTS view_cache (
@@ -115,8 +208,11 @@ class RunStore:
                 CREATE INDEX IF NOT EXISTS idx_messages_run_level_sequence
                 ON messages(run_id, level, sequence);
 
-                CREATE INDEX IF NOT EXISTS idx_tests_run_status
-                ON tests(run_id, status);
+                CREATE INDEX IF NOT EXISTS idx_nodes_run_parent_sequence
+                ON nodes(run_id, parent_id, sequence);
+
+                CREATE INDEX IF NOT EXISTS idx_nodes_run_test_sequence
+                ON nodes(run_id, owner_test_id, sequence);
                 """
             )
             try:
@@ -145,156 +241,36 @@ class RunStore:
             except sqlite3.OperationalError:
                 self._fts_available = False
 
-    def _migrate_legacy_schema(self, connection: sqlite3.Connection) -> None:
+    @staticmethod
+    def _validate_schema(connection: sqlite3.Connection) -> None:
         tables = {
             row["name"]
             for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
             ).fetchall()
         }
-        if "runs" not in tables:
-            return
-
-        run_columns = connection.execute("PRAGMA table_info(runs)").fetchall()
-        column_names = {column["name"] for column in run_columns}
-        if "id" in column_names and "content_hash" in column_names:
-            return
-
-        connection.executescript(
-            """
-            ALTER TABLE runs RENAME TO runs_old;
-
-            CREATE TABLE runs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                content_hash TEXT NOT NULL UNIQUE,
-                input_profile TEXT NOT NULL,
-                source_path TEXT NOT NULL,
-                source_name TEXT NOT NULL,
-                source_format TEXT NOT NULL,
-                generator TEXT NOT NULL,
-                generated TEXT,
-                schemaversion INTEGER,
-                payload_json TEXT NOT NULL
-            );
-
-            INSERT INTO runs (
-                content_hash,
-                input_profile,
-                source_path,
-                source_name,
-                source_format,
-                generator,
-                generated,
-                schemaversion,
-                payload_json
-            )
-            SELECT
-                run_id,
-                input_profile,
-                source_path,
-                source_path,
-                CASE
-                    WHEN lower(source_path) LIKE '%.json' OR lower(input_profile) LIKE '%json%'
-                    THEN 'json'
-                    ELSE 'xml'
-                END,
-                generator,
-                generated,
-                schemaversion,
-                payload_json
-            FROM runs_old;
-            """
-        )
-
-        if "tests" in tables:
-            connection.executescript(
-                """
-                ALTER TABLE tests RENAME TO tests_old;
-
-                CREATE TABLE tests (
-                    run_id INTEGER NOT NULL,
-                    test_id TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    longname TEXT NOT NULL,
-                    status TEXT,
-                    message TEXT,
-                    tags_json TEXT NOT NULL,
-                    ref_uri TEXT NOT NULL,
-                    PRIMARY KEY (run_id, test_id)
-                );
-
-                INSERT INTO tests (
-                    run_id, test_id, name, longname, status, message, tags_json, ref_uri
-                )
-                SELECT
-                    runs.id, tests_old.test_id, tests_old.name, tests_old.longname,
-                    tests_old.status, tests_old.message, tests_old.tags_json, tests_old.ref_uri
-                FROM tests_old
-                JOIN runs ON runs.content_hash = tests_old.run_id;
-
-                DROP TABLE tests_old;
-                """
-            )
-
-        if "messages" in tables:
-            connection.executescript(
-                """
-                ALTER TABLE messages RENAME TO messages_old;
-
-                CREATE TABLE messages (
-                    run_id INTEGER NOT NULL,
-                    message_id TEXT NOT NULL,
-                    owner_test_id TEXT,
-                    node_id TEXT,
-                    level TEXT NOT NULL,
-                    message TEXT NOT NULL,
-                    timestamp TEXT,
-                    sequence INTEGER NOT NULL,
-                    ref_uri TEXT NOT NULL,
-                    PRIMARY KEY (run_id, message_id)
-                );
-
-                INSERT INTO messages (
-                    run_id,
-                    message_id,
-                    owner_test_id,
-                    node_id,
-                    level,
-                    message,
-                    timestamp,
-                    sequence,
-                    ref_uri
-                )
-                SELECT
-                    runs.id,
-                    messages_old.message_id,
-                    messages_old.owner_test_id,
-                    messages_old.node_id,
-                    messages_old.level,
-                    messages_old.message,
-                    messages_old.timestamp,
-                    messages_old.sequence,
-                    messages_old.ref_uri
-                FROM messages_old
-                JOIN runs ON runs.content_hash = messages_old.run_id;
-
-                DROP TABLE messages_old;
-                """
-            )
-
-        if "view_cache" in tables:
-            connection.executescript(
-                """
-                DROP TABLE view_cache;
-                """
-            )
-
-        connection.execute("DROP TABLE runs_old")
+        required_tables = {"runs", "nodes", "messages", "errors"}
+        required_run_columns = {
+            "id",
+            "content_hash",
+            "statistics_json",
+            "node_count",
+            "message_count",
+            "error_count",
+            "complete",
+        }
+        run_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(runs)").fetchall()
+        }
+        if not required_tables.issubset(tables) or not required_run_columns.issubset(
+            run_columns
+        ):
+            raise IncompatibleDatabaseError()
 
     def get_run_id_by_hash(self, content_hash: str) -> int | None:
         with self._connection() as connection:
             row = connection.execute(
-                "SELECT id FROM runs WHERE content_hash = ? LIMIT 1",
+                "SELECT id FROM runs WHERE content_hash = ? AND complete = 1 LIMIT 1",
                 (content_hash,),
             ).fetchone()
         return int(row["id"]) if row is not None else None
@@ -314,7 +290,7 @@ class RunStore:
 
         with self._connection() as connection:
             matches = connection.execute(
-                "SELECT id FROM runs WHERE source_name = ? ORDER BY id DESC",
+                "SELECT id FROM runs WHERE source_name = ? AND complete = 1 ORDER BY id DESC",
                 (run_ref,),
             ).fetchall()
         if len(matches) == 1:
@@ -322,6 +298,7 @@ class RunStore:
         raise RunNotFoundError(str(run_ref))
 
     def put_run(self, run: NormalizedRun, *, replace_existing: bool = False) -> int:
+        self._ensure_tree_root(run)
         existing_id = self.get_run_id_by_hash(run.content_hash)
         if existing_id is not None and not replace_existing:
             existing_run = self.get_run(existing_id)
@@ -329,6 +306,7 @@ class RunStore:
             return existing_id
 
         with self._lock, self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             if existing_id is not None:
                 run_id = existing_id
                 connection.execute(
@@ -340,7 +318,14 @@ class RunStore:
                         source_format = ?,
                         generator = ?,
                         generated = ?,
-                        schemaversion = ?
+                        generation_time = ?,
+                        rpa = ?,
+                        schemaversion = ?,
+                        statistics_json = ?,
+                        node_count = ?,
+                        message_count = ?,
+                        error_count = ?,
+                        complete = 0
                     WHERE id = ?
                     """,
                     (
@@ -350,12 +335,19 @@ class RunStore:
                         run.metadata.source_format,
                         run.metadata.generator,
                         run.metadata.generated,
+                        run.metadata.generation_time,
+                        None if run.metadata.rpa is None else int(run.metadata.rpa),
                         run.metadata.schemaversion,
+                        _json_dumps(run.statistics),
+                        len(run.nodes),
+                        len(run.messages),
+                        len(run.errors),
                         run_id,
                     ),
                 )
-                connection.execute("DELETE FROM tests WHERE run_id = ?", (run_id,))
                 connection.execute("DELETE FROM messages WHERE run_id = ?", (run_id,))
+                connection.execute("DELETE FROM nodes WHERE run_id = ?", (run_id,))
+                connection.execute("DELETE FROM errors WHERE run_id = ?", (run_id,))
                 connection.execute("DELETE FROM view_cache WHERE run_id = ?", (run_id,))
                 connection.execute("DELETE FROM analysis_cache WHERE run_id = ?", (run_id,))
                 if self._fts_available:
@@ -374,9 +366,15 @@ class RunStore:
                         source_format,
                         generator,
                         generated,
+                        generation_time,
+                        rpa,
                         schemaversion,
-                        payload_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        statistics_json,
+                        node_count,
+                        message_count,
+                        error_count,
+                        complete
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
                     """,
                     (
                         run.content_hash,
@@ -386,64 +384,67 @@ class RunStore:
                         run.metadata.source_format,
                         run.metadata.generator,
                         run.metadata.generated,
+                        run.metadata.generation_time,
+                        None if run.metadata.rpa is None else int(run.metadata.rpa),
                         run.metadata.schemaversion,
-                        "",
+                        _json_dumps(run.statistics),
+                        len(run.nodes),
+                        len(run.messages),
+                        len(run.errors),
                     ),
                 )
                 run_id = int(cursor.lastrowid)
             self._assign_run_identity(run, run_id)
-            payload_json = json.dumps(run.to_dict(), ensure_ascii=False)
-            connection.execute(
-                "UPDATE runs SET payload_json = ? WHERE id = ?",
-                (payload_json, run_id),
-            )
-            connection.executemany(
-                """
-                INSERT INTO tests (
-                    run_id, test_id, name, longname, status, message, tags_json, ref_uri
+            node_rows = [
+                (
+                    run_id,
+                    node.id,
+                    node.parent_id,
+                    node.owner_test_id,
+                    node.kind,
+                    node.name,
+                    node.longname,
+                    node.status,
+                    node.message,
+                    node.keyword_type,
+                    node.libname,
+                    node.start_time,
+                    node.end_time,
+                    node.elapsed_ms,
+                    _json_dumps(node.tags),
+                    node.sequence,
+                    _json_dumps(_node_details(node)),
+                    _json_dumps(_node_diagnostics(node)),
+                    node.ref_uri,
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    (
-                        run_id,
-                        node.id,
-                        node.name,
-                        node.longname or node.name,
-                        node.status,
-                        node.message,
-                        json.dumps(node.tags, ensure_ascii=False),
-                        node.ref_uri,
-                    )
-                    for node in run.test_nodes
-                ],
-            )
-            if self._fts_available:
+                for node in run.nodes
+            ]
+            for batch in _batched(node_rows):
                 connection.executemany(
                     """
-                    INSERT INTO messages_fts(run_id, message_id, message)
-                    VALUES (?, ?, ?)
+                    INSERT INTO nodes (
+                        run_id, node_id, parent_id, owner_test_id, kind, name,
+                        longname, status, message, keyword_type, libname,
+                        start_time, end_time, elapsed_ms, tags_json,
+                        sequence, details_json, diagnostics_json, ref_uri
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    [
+                    batch,
+                )
+            if self._fts_available:
+                fts_rows = [
                         (run_id, message.id, message.message)
                         for message in run.messages
-                    ],
-                )
-            connection.executemany(
-                """
-                INSERT INTO messages (
-                    run_id,
-                    message_id,
-                    owner_test_id,
-                    node_id,
-                    level,
-                    message,
-                    timestamp,
-                    sequence,
-                    ref_uri
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
+                    ]
+                for batch in _batched(fts_rows):
+                    connection.executemany(
+                        """
+                        INSERT INTO messages_fts(run_id, message_id, message)
+                        VALUES (?, ?, ?)
+                        """,
+                        batch,
+                    )
+            message_rows = [
                     (
                         run_id,
                         message.id,
@@ -452,12 +453,54 @@ class RunStore:
                         message.level,
                         message.message,
                         message.timestamp,
+                        int(message.html),
                         message.sequence,
                         message.ref_uri,
                     )
                     for message in run.messages
-                ],
-            )
+                ]
+            for batch in _batched(message_rows):
+                connection.executemany(
+                    """
+                    INSERT INTO messages (
+                        run_id,
+                        message_id,
+                        owner_test_id,
+                        node_id,
+                        level,
+                        message,
+                        timestamp,
+                        html,
+                        sequence,
+                        ref_uri
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    batch,
+                )
+            error_rows = [
+                (
+                    run_id,
+                    error.id,
+                    error.parent_id,
+                    error.level,
+                    error.message,
+                    error.timestamp,
+                    error.sequence,
+                    error.ref_uri,
+                )
+                for error in run.errors
+            ]
+            for batch in _batched(error_rows):
+                connection.executemany(
+                    """
+                    INSERT INTO errors (
+                        run_id, error_id, parent_id, level, message,
+                        timestamp, sequence, ref_uri
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    batch,
+                )
+            connection.execute("UPDATE runs SET complete = 1 WHERE id = ?", (run_id,))
         self._remember(run)
         return run_id
 
@@ -469,18 +512,105 @@ class RunStore:
                 return cached
         with self._connection() as connection:
             row = connection.execute(
-                "SELECT content_hash, payload_json FROM runs WHERE id = ?",
+                "SELECT * FROM runs WHERE id = ? AND complete = 1",
                 (run_id,),
             ).fetchone()
-        if row is None:
-            raise RunNotFoundError(str(run_id))
-        run = NormalizedRun.from_dict(json.loads(row["payload_json"]))
+            if row is None:
+                raise RunNotFoundError(str(run_id))
+            run = self._load_normalized_run(connection, row, run_id)
         run.content_hash = row["content_hash"]
         if not run.metadata.source_name:
             run.metadata.source_name = Path(run.metadata.source_path).name
+        self._ensure_tree_root(run)
         self._assign_run_identity(run, run_id)
         self._remember(run)
         return run
+
+    @staticmethod
+    def _load_normalized_run(
+        connection: sqlite3.Connection,
+        row: sqlite3.Row,
+        run_id: int,
+    ) -> NormalizedRun:
+        node_rows = connection.execute(
+            "SELECT * FROM nodes WHERE run_id = ? ORDER BY sequence", (run_id,)
+        ).fetchall()
+        message_rows = connection.execute(
+            "SELECT * FROM messages WHERE run_id = ? ORDER BY sequence", (run_id,)
+        ).fetchall()
+        error_rows = connection.execute(
+            "SELECT * FROM errors WHERE run_id = ? ORDER BY sequence", (run_id,)
+        ).fetchall()
+        nodes: list[NodeRecord] = []
+        for item in node_rows:
+            details = json.loads(item["details_json"] or "{}")
+            details.pop("tags", None)
+            if "diagnostics_json" in item.keys():
+                details.update(json.loads(item["diagnostics_json"] or "{}"))
+            nodes.append(
+                NodeRecord(
+                    id=item["node_id"],
+                    parent_id=item["parent_id"],
+                    owner_test_id=item["owner_test_id"],
+                    kind=item["kind"],
+                    name=item["name"],
+                    longname=item["longname"],
+                    status=item["status"],
+                    message=item["message"],
+                    keyword_type=item["keyword_type"],
+                    libname=item["libname"],
+                    start_time=item["start_time"],
+                    end_time=item["end_time"],
+                    elapsed_ms=item["elapsed_ms"],
+                    tags=json.loads(item["tags_json"] or "[]"),
+                    sequence=item["sequence"],
+                    ref_uri=item["ref_uri"],
+                    **details,
+                )
+            )
+        return NormalizedRun(
+            run_id=run_id,
+            content_hash=row["content_hash"],
+            metadata=RunMetadata(
+                source_path=row["source_path"],
+                source_name=row["source_name"],
+                source_format=row["source_format"],
+                generator=row["generator"],
+                generated=row["generated"],
+                generation_time=row["generation_time"],
+                rpa=None if row["rpa"] is None else bool(row["rpa"]),
+                schemaversion=row["schemaversion"],
+                input_profile=row["input_profile"],
+            ),
+            statistics=json.loads(row["statistics_json"] or "{}"),
+            nodes=nodes,
+            messages=[
+                MessageRecord(
+                    id=item["message_id"],
+                    parent_id=item["node_id"],
+                    owner_test_id=item["owner_test_id"],
+                    level=item["level"],
+                    message=item["message"],
+                    timestamp=item["timestamp"],
+                    html=bool(item["html"]),
+                    sequence=item["sequence"],
+                    ref_uri=item["ref_uri"],
+                )
+                for item in message_rows
+            ],
+            errors=[
+                ErrorRecord(
+                    id=item["error_id"],
+                    parent_id=item["parent_id"],
+                    level=item["level"],
+                    message=item["message"],
+                    timestamp=item["timestamp"],
+                    sequence=item["sequence"],
+                    ref_uri=item["ref_uri"],
+                )
+                for item in error_rows
+            ],
+        )
 
     def get_cached_view(
         self,
@@ -525,7 +655,7 @@ class RunStore:
                     view_name,
                     selector or "",
                     budget,
-                    json.dumps(payload, ensure_ascii=False),
+                    _json_dumps(payload),
                 ),
             )
 
@@ -543,7 +673,7 @@ class RunStore:
                     run_id, path, captured_utc, payload_json
                 ) VALUES (?, ?, ?, ?)
                 """,
-                (run_id, path, captured_utc, json.dumps(payload, ensure_ascii=False)),
+                (run_id, path, captured_utc, _json_dumps(payload)),
             )
 
     def get_artifact_snapshots(self, run_id: int) -> dict[str, dict[str, Any]]:
@@ -597,7 +727,7 @@ class RunStore:
                     run_id,
                     cache_key,
                     analyzer_version,
-                    json.dumps(payload, ensure_ascii=False),
+                    _json_dumps(payload),
                 ),
             )
 
@@ -661,6 +791,33 @@ class RunStore:
             message.ref_uri = self._ref_uri(run_id, message.id)
         for error in run.errors:
             error.ref_uri = self._ref_uri(run_id, error.id)
+
+    @staticmethod
+    def _ensure_tree_root(run: NormalizedRun) -> None:
+        if any(node.id == "run" for node in run.nodes):
+            return
+        for node in run.nodes:
+            if node.parent_id is None:
+                node.parent_id = "run"
+        run.nodes.insert(
+            0,
+            NodeRecord(
+                id="run",
+                parent_id=None,
+                owner_test_id=None,
+                kind="RUN",
+                name=run.metadata.source_name,
+                longname=run.metadata.source_name,
+                status=None,
+                message=None,
+                keyword_type=None,
+                libname=None,
+                start_time=None,
+                end_time=None,
+                elapsed_ms=None,
+                sequence=0,
+            ),
+        )
 
     def _remember(self, run: NormalizedRun) -> None:
         if run.run_id is None:

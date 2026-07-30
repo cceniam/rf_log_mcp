@@ -8,7 +8,7 @@ import re
 from collections import defaultdict
 from typing import Any
 
-from rf_log_mcp.analysis_context import AnalysisContext, base_variable, variables_in
+from rf_log_mcp.analysis_context import AnalysisContext, base_variable
 from rf_log_mcp.advanced_analysis import _assertion_spec, _business_field
 from rf_log_mcp.domain.models import NodeRecord, NormalizedRun
 from rf_log_mcp.rule_engine import RuleEngine, load_rule_engine
@@ -137,7 +137,6 @@ def build_incidents(
     for group in groups:
         classification = group.get("classification") or "assertion"
         message = str(group.get("message", ""))
-        message_lower = message.casefold()
         matched_rule = engine.classify(
             " ".join((message, str(group.get("fingerprint", ""))))
         )
@@ -1083,12 +1082,18 @@ def build_first_divergence(
         seen: dict[str, int] = defaultdict(int)
         result: dict[tuple[str, int], NodeRecord] = {}
         for node in context.ordered_nodes:
-            if node.kind.upper() in {"SUITE", "TEST", "FOR ITERATION", "WHILE ITERATION"}:
+            if node.kind.upper() in {
+                "RUN",
+                "SUITE",
+                "TEST",
+                "FOR ITERATION",
+                "WHILE ITERATION",
+            }:
                 continue
             ancestors = [
                 ancestor.name
                 for ancestor in reversed(context.ancestors(node))
-                if ancestor.kind.upper() not in {"SUITE", "TEST", "FOR ITERATION"}
+                if ancestor.kind.upper() not in {"RUN", "SUITE", "TEST", "FOR ITERATION"}
             ][-5:]
             signature = "|".join(
                 (
