@@ -100,3 +100,11 @@ class InvalidProjectionError(RfLogMcpError):
 class InvalidQueryError(RfLogMcpError):
     def __init__(self, message: str = "Query must not be empty.") -> None:
         super().__init__("INVALID_QUERY", message)
+
+
+class ExperienceNotFoundError(RfLogMcpError):
+    def __init__(self, experience_id: str) -> None:
+        super().__init__(
+            "EXPERIENCE_NOT_FOUND",
+            f"Experience '{experience_id}' does not exist.",
+        )

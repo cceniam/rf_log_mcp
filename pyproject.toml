@@ -16,6 +16,10 @@ dependencies = [
 
 [project.optional-dependencies]
 pdf = ["pypdf>=5.0,<7"]
+dev = [
+    "pytest>=8,<9",
+    "ruff>=0.12,<0.13",
+]
 
 [project.scripts]
 rf-log-mcp = "rf_log_mcp.__main__:main"

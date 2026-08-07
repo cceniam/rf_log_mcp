@@ -14,6 +14,28 @@ and improved using real UniSystem execution logs.
   `triage`, `root_cause`, `audit`, and `full` modes.
 - `scan_results`: fast directory-level triage before choosing files for full
   parsing.
+- `analyze_latest`: select the latest, latest valid, passing, or failing result
+  in a directory and immediately run `triage`, `root_cause`, `audit`, or `full`
+  analysis. The response explains which newer candidates were skipped.
+- `get_system_status`: inspect package/schema versions, normalized database
+  counts, FTS availability, persistent and memory caches, and optional SQLite
+  integrity without loading complete runs. Also reports experience-library
+  status, evidence counts, feedback counts, and experience FTS availability.
+- `learn_from_history`: aggregate incidents that recur in at least two distinct
+  indexed runs into idempotent experience candidates. Re-running learning
+  updates the same `scope + fingerprint` record and de-duplicates its evidence.
+- `review_experience`: explicitly confirm, reject, deprecate, or return an
+  experience for review. Confirmation requires a root cause, resolution, and
+  independent verification statement.
+- `search_experiences`: search the bounded local experience library by text,
+  status, and scope. Confirmed experiences are the default result set.
+- `recommend_experiences`: match confirmed experience against one current
+  incident. Results include score components, match reasons, uncertainty,
+  current-log evidence, and drill-down URIs; experience never changes the
+  confidence derived from the current log.
+- `record_experience_feedback`: idempotently record whether applying an
+  experience succeeded or failed. Repeated negative evidence moves a confirmed
+  experience to `needs_review`, removing it from default recommendations.
 - `get_view`: read `summary`, `failure_evidence`, `validation_gaps`,
   `artifact_manifest`, `source_references`, `failure_group`, `incident`,
   `incidents`, `timeline`, `validation_matrix`, `data_lineage`,
@@ -27,6 +49,9 @@ and improved using real UniSystem execution logs.
   phase, kind, keyword, variable, test, and sequence range.
 - `compare_runs`: report new, persistent, and resolved incidents and validation
   gaps plus the first semantically aligned divergence.
+- `find_similar_incidents`: search bounded indexed history for exact and
+  semantically related root-cause incidents, with deterministic scores,
+  match reasons, and evidence URIs.
 - `batch_analyze`: deeply analyze the latest result in each directory and
   aggregate recurring incidents across files. Selection can use `latest`,
   `latest_valid`, `latest_pass`, `latest_fail`, or `all`.
@@ -43,6 +68,27 @@ and improved using real UniSystem execution logs.
   execution and ineffective or missing validation.
 - `get_rule_catalog`: inspect bundled and externally configured deterministic
   diagnostic rules.
+
+## Controlled experience library
+
+The experience layer is deliberately advisory:
+
+- Automatic learning creates `candidate` records only after the same incident
+  fingerprint appears in at least two distinct runs.
+- `scope + fingerprint` is unique; evidence is unique per experience, run, and
+  incident; feedback is unique per caller-supplied feedback key.
+- Candidates are excluded from default search and recommendation until their
+  cause, resolution, and verification have been explicitly confirmed.
+- Recommendation first analyzes the current incident, then considers only
+  confirmed experience in the same scope or explicit `global` scope. It never
+  forces a cross-scope match and never raises current-evidence confidence.
+- Every recommendation exposes uncertainty. Missing application feedback,
+  negative feedback, global scope, and optional candidate use remain visible.
+- Two negative applications, when failures exceed successes, move a confirmed
+  experience to `needs_review`. Audit evidence is retained rather than deleted.
+
+Complete logs remain the source of truth. The library stores normalized
+signatures, compact provenance, review fields, and feedback—not full log copies.
 
 ## Notable 0.3.0 improvements
 

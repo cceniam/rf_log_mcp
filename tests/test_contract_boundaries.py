@@ -463,11 +463,19 @@ def test_mcp_registration_contract_is_complete_and_stable() -> None:
         "parse_result",
         "analyze_result",
         "scan_results",
+        "analyze_latest",
+        "get_system_status",
+        "learn_from_history",
+        "review_experience",
+        "search_experiences",
+        "recommend_experiences",
+        "record_experience_feedback",
         "get_view",
         "search_messages",
         "diagnose_failures",
         "query_events",
         "compare_runs",
+        "find_similar_incidents",
         "batch_analyze",
         "snapshot_artifacts",
         "analyze_run_series",
@@ -485,6 +493,7 @@ def test_mcp_registration_contract_is_complete_and_stable() -> None:
         "rf://runs/{run_id}/failure-groups/{group_id}",
         "rf://runs/{run_id}/incidents/{incident_id}",
         "rf://runs/{run_id}/evidence-packs/{incident_id}",
+        "rf://experiences/{experience_id}",
     }
 
     tools = asyncio.run(app.mcp.list_tools())
