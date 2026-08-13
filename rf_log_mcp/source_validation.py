@@ -300,7 +300,7 @@ def build_source_validation_coverage(
                     status = "EXECUTED"
                 status_counts[status] = status_counts.get(status, 0) + 1
                 assertion_id = "vp_" + hashlib.sha1(
-                    f"{source}|{statement.line}|{signature}".encode("utf-8")
+                    f"{source}|{statement.line}|{signature}".encode()
                 ).hexdigest()[:12]
                 assertions.append(
                     {

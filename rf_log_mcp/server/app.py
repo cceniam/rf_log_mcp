@@ -2,18 +2,28 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import sys
-import hashlib
-from copy import deepcopy
 from collections import OrderedDict, defaultdict
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
 from rf_log_mcp import __version__
+from rf_log_mcp.advanced_analysis import (
+    build_artifact_manifest,
+    build_source_references,
+    build_validation_gaps,
+    snapshot_artifact,
+)
+from rf_log_mcp.advanced_analysis import (
+    inspect_artifact as inspect_artifact_file,
+)
+from rf_log_mcp.analysis_context import AnalysisContext
 from rf_log_mcp.constants import (
     DB_ENV_VAR,
     DEFAULT_BUDGET,
@@ -21,23 +31,6 @@ from rf_log_mcp.constants import (
     SCHEMA_VERSION,
     default_db_path,
 )
-from rf_log_mcp.domain.schemas import (
-    AnalysisPayload,
-    BatchAnalysisPayload,
-    ErrorPayload,
-    EventQueryPayload,
-    ParseResultPayload,
-    RunComparisonPayload,
-    TestResourcePayload,
-)
-from rf_log_mcp.advanced_analysis import (
-    build_artifact_manifest,
-    build_source_references,
-    build_validation_gaps,
-    inspect_artifact as inspect_artifact_file,
-    snapshot_artifact,
-)
-from rf_log_mcp.analysis_context import AnalysisContext
 from rf_log_mcp.diagnostics import (
     build_cascade_chains,
     build_causal_graph,
@@ -49,8 +42,15 @@ from rf_log_mcp.diagnostics import (
     build_validation_matrix,
     query_context,
 )
-from rf_log_mcp.rule_engine import load_rule_engine
-from rf_log_mcp.source_validation import build_source_validation_coverage
+from rf_log_mcp.domain.schemas import (
+    AnalysisPayload,
+    BatchAnalysisPayload,
+    ErrorPayload,
+    EventQueryPayload,
+    ParseResultPayload,
+    RunComparisonPayload,
+    TestResourcePayload,
+)
 from rf_log_mcp.errors import (
     InvalidQueryError,
     InvalidViewError,
@@ -66,7 +66,9 @@ from rf_log_mcp.parsers.gating import (
 )
 from rf_log_mcp.parsers.json_adapter import parse_output_json
 from rf_log_mcp.parsers.xml_adapter import parse_output_xml
+from rf_log_mcp.rule_engine import load_rule_engine
 from rf_log_mcp.scanner import scan_result_directory, scan_result_file
+from rf_log_mcp.source_validation import build_source_validation_coverage
 from rf_log_mcp.storage.sqlite_store import RunStore
 from rf_log_mcp.views import (
     build_failure_evidence,
@@ -432,7 +434,7 @@ class RfLogService:
             if len({item["run_id"] for item in evidence}) < threshold:
                 below_threshold += 1
                 continue
-            raw_id = f"{bucket['scope']}\x1f{bucket['fingerprint']}".encode("utf-8")
+            raw_id = f"{bucket['scope']}\x1f{bucket['fingerprint']}".encode()
             experience_id = f"exp_{hashlib.sha1(raw_id).hexdigest()[:12]}"
             experience, was_created = self.store.upsert_experience_candidate(
                 experience_id=experience_id,
@@ -1944,7 +1946,7 @@ class RfLogService:
             for path in candidates:
                 by_directory[path.parent].append(path)
             selected: list[Path] = []
-            for parent, paths in by_directory.items():
+            for _parent, paths in by_directory.items():
                 scans = [(path, scan_result_file(path)) for path in paths]
                 chosen: tuple[Path, dict[str, Any]] | None = None
                 for path, scan in scans:
@@ -1968,7 +1970,12 @@ class RfLogService:
                     "latest_candidate": str(scans[0][0]),
                     "selected": str(chosen[0]),
                     "selected_status": chosen[1]["status"],
-                    "skipped_newer": sum(1 for path, _ in scans if path != chosen[0] and path.stat().st_mtime_ns > chosen[0].stat().st_mtime_ns),
+                    "skipped_newer": sum(
+                        1
+                        for path, _ in scans
+                        if path != chosen[0]
+                        and path.stat().st_mtime_ns > chosen[0].stat().st_mtime_ns
+                    ),
                 }
             candidates = selected
         offset = decode_cursor(cursor)
@@ -2241,7 +2248,9 @@ class RfLogService:
             payload["next_action"] = {
                 "tool": "index_result",
                 "arguments": {"path": str(Path(path).expanduser().resolve()), "deep": True},
-                "reason": "Materialize the full event model only when detailed diagnosis is needed.",
+                "reason": (
+                    "Materialize the full event model only when detailed diagnosis is needed."
+                ),
             }
         payload["estimated_tokens"] = estimate_tokens(payload)
         return payload
@@ -2385,7 +2394,9 @@ class RfLogService:
                         "sequence_to": sequence + 12,
                         "page_size": 30,
                     },
-                    "expected_information": "Confirm the producer and immediate downstream effects.",
+                    "expected_information": (
+                        "Confirm the producer and immediate downstream effects."
+                    ),
                     "stop_condition": "The first invalid value or failing operation is identified.",
                 }
             )

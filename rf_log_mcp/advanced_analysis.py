@@ -11,10 +11,11 @@ import re
 import zipfile
 from bisect import bisect_right
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from xml.etree import ElementTree
-from typing import Any, Iterable
 
 from rf_log_mcp.analysis_context import (
     AnalysisContext,
@@ -33,7 +34,7 @@ _ASSIGNMENT_RE = re.compile(r"^\s*([$@&]\{[^}]+\})\s*=\s?(.*)\Z", re.DOTALL)
 _VARIABLE_RE = re.compile(r"[$@&]\{([^}]+)\}")
 _ARTIFACT_RE = re.compile(
     r"(?i)(?:file://)?"
-    r"([A-Z]:[\\/][^<>\"'\r\n]*?\."
+    r"((?:[A-Z]:[\\/]|/)[^<>\"'\r\n]*?\."
     r"(?:pdf|zip|png|jpe?g|gif|bmp|csv|tsv|json|xml|log|txt|html?))"
 )
 _PYTHON_CALL_RE = re.compile(
@@ -478,7 +479,7 @@ def inspect_artifact(path: str, *, max_items: int = 20) -> dict[str, Any]:
             result["summary"] = {
                 "type": type(data).__name__,
                 "keys": list(data)[:max_items] if isinstance(data, dict) else [],
-                "length": len(data) if isinstance(data, (dict, list)) else None,
+                "length": len(data) if isinstance(data, dict | list) else None,
             }
         elif suffix in {".csv", ".tsv"}:
             delimiter = "\t" if suffix == ".tsv" else ","
@@ -487,7 +488,7 @@ def inspect_artifact(path: str, *, max_items: int = 20) -> dict[str, Any]:
                     row
                     for _, row in zip(
                         range(max_items + 1),
-                        csv.reader(handle, delimiter=delimiter),
+                        csv.reader(handle, delimiter=delimiter), strict=False,
                     )
                 )
             result["adapter"] = suffix.lstrip(".")
@@ -660,7 +661,7 @@ def _python_function_references(
     functions = {
         node.name: node
         for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
     }
     selected = functions.get(function_name)
     if selected is None:

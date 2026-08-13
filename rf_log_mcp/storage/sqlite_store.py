@@ -141,7 +141,7 @@ class RunStore:
                 );
 
                 CREATE TABLE IF NOT EXISTS messages (
-                    run_id INTEGER NOT NULL,
+                    run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
                     message_id TEXT NOT NULL,
                     owner_test_id TEXT,
                     node_id TEXT,
@@ -192,7 +192,7 @@ class RunStore:
                 );
 
                 CREATE TABLE IF NOT EXISTS view_cache (
-                    run_id INTEGER NOT NULL,
+                    run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
                     view_name TEXT NOT NULL,
                     selector TEXT NOT NULL,
                     budget INTEGER NOT NULL,
@@ -201,7 +201,7 @@ class RunStore:
                 );
 
                 CREATE TABLE IF NOT EXISTS artifact_snapshots (
-                    run_id INTEGER NOT NULL,
+                    run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
                     path TEXT NOT NULL,
                     captured_utc TEXT NOT NULL,
                     payload_json TEXT NOT NULL,
@@ -209,7 +209,7 @@ class RunStore:
                 );
 
                 CREATE TABLE IF NOT EXISTS analysis_cache (
-                    run_id INTEGER NOT NULL,
+                    run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
                     cache_key TEXT NOT NULL,
                     analyzer_version TEXT NOT NULL,
                     payload_json TEXT NOT NULL,
@@ -280,6 +280,12 @@ class RunStore:
 
                 CREATE INDEX IF NOT EXISTS idx_nodes_run_test_sequence
                 ON nodes(run_id, owner_test_id, sequence);
+
+                CREATE INDEX IF NOT EXISTS idx_messages_parent
+                ON messages(run_id, node_id, sequence);
+
+                CREATE INDEX IF NOT EXISTS idx_messages_test
+                ON messages(run_id, owner_test_id, sequence);
                 """
             )
             try:

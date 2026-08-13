@@ -224,7 +224,10 @@ def scan_result_directory(
         for path in iterator
         if path.is_file() and path.suffix.lower() in {".xml", ".json"}
     )
-    items = [_scan_xml(path) if path.suffix.lower() == ".xml" else _scan_json(path) for path in paths]
+    items = [
+        _scan_xml(path) if path.suffix.lower() == ".xml" else _scan_json(path)
+        for path in paths
+    ]
 
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for item in items:
@@ -265,7 +268,10 @@ def scan_result_directory(
     )
 
     selected = (
-        [max(group, key=lambda value: (value["modified"], value["name"])) for group in grouped.values()]
+        [
+            max(group, key=lambda value: (value["modified"], value["name"]))
+            for group in grouped.values()
+        ]
         if latest_only
         else items
     )

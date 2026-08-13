@@ -8,8 +8,8 @@ import re
 from collections import defaultdict
 from typing import Any
 
-from rf_log_mcp.analysis_context import AnalysisContext, base_variable
 from rf_log_mcp.advanced_analysis import _assertion_spec, _business_field
+from rf_log_mcp.analysis_context import AnalysisContext, base_variable
 from rf_log_mcp.domain.models import NodeRecord, NormalizedRun
 from rf_log_mcp.rule_engine import RuleEngine, load_rule_engine
 
@@ -1169,7 +1169,7 @@ def build_first_divergence(
             )
         old_assignments = assignment_by_node_before.get(old.id, [])
         new_assignments = assignment_by_node_after.get(new.id, [])
-        for old_event, new_event in zip(old_assignments, new_assignments):
+        for old_event, new_event in zip(old_assignments, new_assignments, strict=False):
             if old_event.variable.casefold() != new_event.variable.casefold():
                 continue
             if old_event.value == new_event.value:

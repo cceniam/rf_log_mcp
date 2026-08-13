@@ -15,14 +15,14 @@ from rf_log_mcp.diagnostics import (
     build_incidents,
     build_validation_matrix,
 )
-from rf_log_mcp.rule_engine import load_rule_engine
-from rf_log_mcp.source_validation import build_source_validation_coverage
 from rf_log_mcp.domain.models import (
     MessageRecord,
     NodeRecord,
     NormalizedRun,
     RunMetadata,
 )
+from rf_log_mcp.rule_engine import load_rule_engine
+from rf_log_mcp.source_validation import build_source_validation_coverage
 from rf_log_mcp.views import build_failure_evidence
 
 

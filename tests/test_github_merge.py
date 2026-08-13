@@ -12,9 +12,10 @@ from rf_log_mcp.domain.models import (
     NormalizedRun,
     RunMetadata,
 )
-from rf_log_mcp.errors import IncompatibleDatabaseError, InvalidCursorError
 from rf_log_mcp.errors import (
+    IncompatibleDatabaseError,
     IncompleteResultError,
+    InvalidCursorError,
     MissingSelectorError,
     NodeNotFoundError,
     NodeOutsideTestError,

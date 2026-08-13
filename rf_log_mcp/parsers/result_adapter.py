@@ -348,7 +348,7 @@ class _ResultCollector(ResultVisitor):
         self._add_node(test, kind="TEST")
 
     def start_keyword(self, keyword: Any) -> None:
-        self._add_node(keyword, kind="KEYWORD")
+        self._add_node(keyword)
 
     def start_for(self, node: Any) -> None:
         self._add_node(node)
