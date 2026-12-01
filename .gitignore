@@ -1,6 +1,8 @@
 .venv/
 venv/
 .pytest_cache/
+.ruff_cache/
+.robotcode_cache/
 .rf_log_mcp/
 .planning/
 dist/
@@ -14,4 +16,3 @@ __pycache__/
 .coverage
 htmlcov/
 /.idea/*
-/uv.lock

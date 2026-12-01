@@ -29,6 +29,12 @@ from rf_log_mcp.domain.schemas import (
     SourceReferencesPayload,
     ValidationGapsPayload,
 )
+from rf_log_mcp.utils import (
+    estimate_tokens as _estimate_tokens,
+)
+from rf_log_mcp.utils import (
+    normalize_keyword_name as _normal_keyword,
+)
 
 _ASSIGNMENT_RE = re.compile(r"^\s*([$@&]\{[^}]+\})\s*=\s?(.*)\Z", re.DOTALL)
 _VARIABLE_RE = re.compile(r"[$@&]\{([^}]+)\}")
@@ -37,9 +43,7 @@ _ARTIFACT_RE = re.compile(
     r"((?:[A-Z]:[\\/]|/)[^<>\"'\r\n]*?\."
     r"(?:pdf|zip|png|jpe?g|gif|bmp|csv|tsv|json|xml|log|txt|html?))"
 )
-_PYTHON_CALL_RE = re.compile(
-    r"\b([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s*\("
-)
+_PYTHON_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 _BUILTIN_LIBRARIES = {
     "builtins",
     "builtin",
@@ -55,18 +59,6 @@ _BUILTIN_LIBRARIES = {
     "time",
 }
 _EMPTY_VALUES = {"", "none", "${empty}", "null"}
-
-
-def _estimate_tokens(payload: dict[str, Any]) -> int:
-    return max(1, len(json.dumps(payload, ensure_ascii=False)) // 4)
-
-
-def _truncate_text(value: str | None, max_chars: int) -> str | None:
-    if value is None or len(value) <= max_chars:
-        return value
-    if max_chars <= 3:
-        return value[:max_chars]
-    return f"{value[: max_chars - 3]}..."
 
 
 def _node_lookup(run: NormalizedRun) -> dict[str, NodeRecord]:
@@ -264,8 +256,7 @@ def build_validation_gaps(
         descendants = [
             node
             for node in analysis_context.descendants(branch.id)
-            if (node.status or "").upper() == "NOT RUN"
-            and _assertion_spec(node) is not None
+            if (node.status or "").upper() == "NOT RUN" and _assertion_spec(node) is not None
         ]
         if not descendants:
             continue
@@ -287,8 +278,7 @@ def build_validation_gaps(
             )
             field = _business_field(args)
             has_none = any(
-                value.strip().casefold() == "none"
-                for value in condition_context.values()
+                value.strip().casefold() == "none" for value in condition_context.values()
             )
             empty_values = [value for value in condition_context.values() if _is_empty(value)]
             non_empty_values = [
@@ -313,8 +303,9 @@ def build_validation_gaps(
                 and (not iteration_id or _is_descendant_id(node.id, iteration_id))
                 and branch.sequence <= node.sequence <= branch.sequence + 12
                 for node in analysis_context.ordered_nodes[
-                    bisect_right(analysis_context.node_sequences, branch.sequence - 1) :
-                    bisect_right(analysis_context.node_sequences, branch.sequence + 12)
+                    bisect_right(
+                        analysis_context.node_sequences, branch.sequence - 1
+                    ) : bisect_right(analysis_context.node_sequences, branch.sequence + 12)
                 ]
             )
             add_gap(
@@ -443,7 +434,44 @@ def collect_artifacts(run: NormalizedRun, *, limit: int = 20) -> list[dict[str, 
     )[:limit]
 
 
-def inspect_artifact(path: str, *, max_items: int = 20) -> dict[str, Any]:
+_MAX_ARTIFACT_PARSE_BYTES = 25 * 1024 * 1024
+_MAX_ARTIFACT_HASH_BYTES = 100 * 1024 * 1024
+_MAX_TEXT_PREVIEW_CHARS = 2000
+
+
+def _read_text_summary(
+    candidate: Path,
+    *,
+    preview_chars: int = _MAX_TEXT_PREVIEW_CHARS,
+) -> dict[str, Any]:
+    preview_chunks: list[str] = []
+    preview_len = 0
+    line_breaks = 0
+    has_content = False
+    with candidate.open("r", encoding="utf-8-sig", errors="replace") as handle:
+        while True:
+            chunk = handle.read(65536)
+            if not chunk:
+                break
+            has_content = True
+            line_breaks += chunk.count("\n")
+            if preview_len < preview_chars:
+                remaining = preview_chars - preview_len
+                piece = chunk[:remaining]
+                preview_chunks.append(piece)
+                preview_len += len(piece)
+    return {
+        "line_count": line_breaks + 1 if has_content else 0,
+        "preview": "".join(preview_chunks),
+    }
+
+
+def inspect_artifact(
+    path: str,
+    *,
+    max_items: int = 20,
+    max_parse_bytes: int = _MAX_ARTIFACT_PARSE_BYTES,
+) -> dict[str, Any]:
     """Inspect a local run artifact without invoking product code."""
 
     candidate = Path(path).expanduser()
@@ -459,6 +487,7 @@ def inspect_artifact(path: str, *, max_items: int = 20) -> dict[str, Any]:
     stat = candidate.stat()
     result["size_bytes"] = stat.st_size
     suffix = candidate.suffix.casefold()
+    too_large = stat.st_size > max_parse_bytes
     try:
         if suffix == ".zip":
             with zipfile.ZipFile(candidate) as archive:
@@ -473,24 +502,31 @@ def inspect_artifact(path: str, *, max_items: int = 20) -> dict[str, Any]:
                     ],
                 }
         elif suffix == ".json":
-            data = json.loads(candidate.read_text(encoding="utf-8-sig"))
             result["adapter"] = "json"
-            result["supported"] = True
-            result["summary"] = {
-                "type": type(data).__name__,
-                "keys": list(data)[:max_items] if isinstance(data, dict) else [],
-                "length": len(data) if isinstance(data, dict | list) else None,
-            }
+            if too_large:
+                result["summary"] = {
+                    "skipped_reason": "file_too_large",
+                    "max_parse_bytes": max_parse_bytes,
+                }
+            else:
+                data = json.loads(candidate.read_text(encoding="utf-8-sig"))
+                result["supported"] = True
+                result["summary"] = {
+                    "type": type(data).__name__,
+                    "keys": list(data)[:max_items] if isinstance(data, dict) else [],
+                    "length": len(data) if isinstance(data, dict | list) else None,
+                }
         elif suffix in {".csv", ".tsv"}:
             delimiter = "\t" if suffix == ".tsv" else ","
             with candidate.open("r", encoding="utf-8-sig", errors="replace", newline="") as handle:
-                rows = list(
+                rows = [
                     row
                     for _, row in zip(
                         range(max_items + 1),
-                        csv.reader(handle, delimiter=delimiter), strict=False,
+                        csv.reader(handle, delimiter=delimiter),
+                        strict=False,
                     )
-                )
+                ]
             result["adapter"] = suffix.lstrip(".")
             result["supported"] = True
             result["summary"] = {
@@ -498,53 +534,87 @@ def inspect_artifact(path: str, *, max_items: int = 20) -> dict[str, Any]:
                 "sample_rows": rows[1:max_items],
             }
         elif suffix == ".xml":
-            root = ElementTree.parse(candidate).getroot()
             result["adapter"] = "xml"
-            result["supported"] = True
-            result["summary"] = {
-                "root": root.tag,
-                "attributes": dict(root.attrib),
-                "child_tags": [child.tag for child in list(root)[:max_items]],
-            }
-        elif suffix in {".txt", ".log", ".html", ".htm"}:
-            text = candidate.read_text(encoding="utf-8-sig", errors="replace")
-            result["adapter"] = "text"
-            result["supported"] = True
-            result["summary"] = {
-                "line_count": text.count("\n") + 1,
-                "preview": text[:2000],
-            }
-        elif suffix == ".pdf":
-            reader_class = None
-            try:
-                from pypdf import PdfReader as reader_class
-            except ImportError:
-                try:
-                    from PyPDF2 import PdfReader as reader_class
-                except ImportError:
-                    reader_class = None
-            if reader_class is not None:
-                reader = reader_class(str(candidate))
-                preview = ""
-                if reader.pages:
-                    preview = (reader.pages[0].extract_text() or "")[:2000]
-                result["adapter"] = "pdf"
-                result["supported"] = True
+            if too_large:
                 result["summary"] = {
-                    "page_count": len(reader.pages),
-                    "first_page_preview": preview,
+                    "skipped_reason": "file_too_large",
+                    "max_parse_bytes": max_parse_bytes,
                 }
             else:
+                root = ElementTree.parse(candidate).getroot()
+                result["supported"] = True
+                result["summary"] = {
+                    "root": root.tag,
+                    "attributes": dict(root.attrib),
+                    "child_tags": [child.tag for child in list(root)[:max_items]],
+                }
+        elif suffix in {".txt", ".log", ".html", ".htm"}:
+            result["adapter"] = "text"
+            result["supported"] = True
+            if too_large:
+                with candidate.open("r", encoding="utf-8-sig", errors="replace") as handle:
+                    preview = handle.read(_MAX_TEXT_PREVIEW_CHARS)
+                result["summary"] = {
+                    "line_count": None,
+                    "preview": preview,
+                    "truncated_file": True,
+                    "max_parse_bytes": max_parse_bytes,
+                }
+            else:
+                result["summary"] = _read_text_summary(candidate)
+        elif suffix == ".pdf":
+            if too_large:
                 result["adapter"] = "pdf_metadata_only"
                 result["summary"] = {
-                    "note": "Install pypdf for PDF text and page inspection."
+                    "skipped_reason": "file_too_large",
+                    "max_parse_bytes": max_parse_bytes,
                 }
-    except (OSError, ValueError, json.JSONDecodeError, ElementTree.ParseError) as exc:
+            else:
+                reader_class = None
+                try:
+                    from pypdf import PdfReader as reader_class
+                except ImportError:
+                    try:
+                        from PyPDF2 import PdfReader as reader_class
+                    except ImportError:
+                        reader_class = None
+                if reader_class is not None:
+                    reader = reader_class(str(candidate))
+                    preview = ""
+                    if reader.pages:
+                        preview = (reader.pages[0].extract_text() or "")[:_MAX_TEXT_PREVIEW_CHARS]
+                    result["adapter"] = "pdf"
+                    result["supported"] = True
+                    result["summary"] = {
+                        "page_count": len(reader.pages),
+                        "first_page_preview": preview,
+                    }
+                else:
+                    result["adapter"] = "pdf_metadata_only"
+                    result["summary"] = {"note": "Install pypdf for PDF text and page inspection."}
+    except (
+        OSError,
+        ValueError,
+        json.JSONDecodeError,
+        ElementTree.ParseError,
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+    ) as exc:
         result["error"] = str(exc)
+    except Exception as exc:
+        if suffix == ".pdf":
+            result["error"] = f"{type(exc).__name__}: {exc}"
+        else:
+            raise
     return result
 
 
-def snapshot_artifact(path: str, *, max_items: int = 20) -> dict[str, Any]:
+def snapshot_artifact(
+    path: str,
+    *,
+    max_items: int = 20,
+    max_hash_bytes: int = _MAX_ARTIFACT_HASH_BYTES,
+) -> dict[str, Any]:
     """Capture compact, durable evidence about an artifact without copying its contents."""
 
     candidate = Path(path).expanduser()
@@ -562,11 +632,15 @@ def snapshot_artifact(path: str, *, max_items: int = 20) -> dict[str, Any]:
     if inspected.get("error"):
         snapshot["error"] = inspected["error"]
     if candidate.is_file():
-        digest = hashlib.sha256()
-        with candidate.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-        snapshot["sha256"] = digest.hexdigest()
+        size_bytes = inspected.get("size_bytes")
+        if size_bytes is None or int(size_bytes) <= max_hash_bytes:
+            digest = hashlib.sha256()
+            with candidate.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            snapshot["sha256"] = digest.hexdigest()
+        else:
+            snapshot["hash_skipped_reason"] = "file_too_large"
         try:
             snapshot["path"] = str(candidate.resolve())
         except OSError:
@@ -604,10 +678,6 @@ def _project_root(source_path: Path) -> Path:
     return current
 
 
-def _normal_keyword(value: str) -> str:
-    return re.sub(r"[\s_]+", "", value).casefold()
-
-
 def _robot_definitions(path: Path) -> list[tuple[str, int]]:
     try:
         lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
@@ -628,8 +698,8 @@ def _robot_definitions(path: Path) -> list[tuple[str, int]]:
     return definitions
 
 
-def _find_module_file(root: Path, module_name: str, *, max_files: int = 5000) -> Path | None:
-    target = f"{module_name}.py".casefold()
+def _index_python_files(root: Path, *, max_files: int = 5000) -> dict[str, Path]:
+    index: dict[str, Path] = {}
     visited = 0
     for directory, dirs, files in os.walk(root):
         dirs[:] = [
@@ -640,11 +710,24 @@ def _find_module_file(root: Path, module_name: str, *, max_files: int = 5000) ->
         ]
         for filename in files:
             visited += 1
-            if filename.casefold() == target:
-                return Path(directory) / filename
+            if filename.casefold().endswith(".py"):
+                index.setdefault(filename.casefold(), Path(directory) / filename)
             if visited >= max_files:
-                return None
-    return None
+                return index
+    return index
+
+
+def _find_module_file(
+    root: Path,
+    module_name: str,
+    *,
+    max_files: int = 5000,
+    file_index: dict[str, Path] | None = None,
+) -> Path | None:
+    target = f"{module_name}.py".casefold()
+    if file_index is not None:
+        return file_index.get(target)
+    return _index_python_files(root, max_files=max_files).get(target)
 
 
 def _python_function_references(
@@ -653,11 +736,14 @@ def _python_function_references(
     *,
     relevant_internal_names: set[str] | None = None,
     max_depth: int = 5,
+    parsed_ast: ast.Module | None = None,
 ) -> list[dict[str, Any]]:
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8-sig", errors="replace"))
-    except (OSError, SyntaxError):
-        return []
+    tree = parsed_ast
+    if tree is None:
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8-sig", errors="replace"))
+        except (OSError, SyntaxError):
+            return []
     functions = {
         node.name: node
         for node in tree.body
@@ -703,18 +789,10 @@ def _python_function_references(
     if relevant_internal_names:
         normalized_targets = {name.casefold() for name in relevant_internal_names}
         selected_paths = [
-            call_path
-            for call_path in paths
-            if call_path[-1].casefold() in normalized_targets
+            call_path for call_path in paths if call_path[-1].casefold() in normalized_targets
         ]
-        included_names = {
-            name for call_path in selected_paths for name in call_path[1:]
-        }
-        paths = [
-            call_path
-            for call_path in paths
-            if call_path[-1] in included_names
-        ]
+        included_names = {name for call_path in selected_paths for name in call_path[1:]}
+        paths = [call_path for call_path in paths if call_path[-1] in included_names]
     best_path_by_name: dict[str, list[str]] = {}
     for call_path in paths:
         called_name = call_path[-1]
@@ -748,13 +826,11 @@ def collect_source_references(
     limit: int = 20,
 ) -> tuple[str | None, list[dict[str, Any]]]:
     failed_test_ids = {node.id for node in run.failed_tests}
-    source_candidates = [
-        Path(source_path).expanduser()
-    ] if source_path else [
-        Path(node.source)
-        for node in run.failed_tests
-        if node.source
-    ]
+    source_candidates = (
+        [Path(source_path).expanduser()]
+        if source_path
+        else [Path(node.source) for node in run.failed_tests if node.source]
+    )
     source_file = next((path for path in source_candidates if path.is_file()), None)
     references: list[dict[str, Any]] = []
     for node in run.failed_tests:
@@ -773,9 +849,7 @@ def collect_source_references(
     for group in failure_groups or []:
         for occurrence in group.get("occurrences", []):
             target_names.update(
-                value
-                for value in [occurrence.get("node"), *occurrence.get("path", [])]
-                if value
+                value for value in [occurrence.get("node"), *occurrence.get("path", [])] if value
             )
     target_names.update(
         node.name
@@ -811,8 +885,7 @@ def collect_source_references(
         ).casefold()
         relevant_internal_names: set[str] = set()
         if "硬盘" in evidence_text or any(
-            term in evidence_text
-            for term in ("型号", "槽位", "容量", "固件", "disk")
+            term in evidence_text for term in ("型号", "槽位", "容量", "固件", "disk")
         ):
             relevant_internal_names.add("_sr_parse_disk")
         if "nvme" in evidence_text:
@@ -825,17 +898,31 @@ def collect_source_references(
                 for module_name, function_name in _PYTHON_CALL_RE.findall(arg):
                     if module_name.casefold() not in _BUILTIN_LIBRARIES:
                         calls.add((module_name, function_name))
-        for module_name, function_name in sorted(calls):
-            module_file = _find_module_file(root, module_name)
-            if module_file is None:
-                continue
-            references.extend(
-                _python_function_references(
-                    module_file,
-                    function_name,
-                    relevant_internal_names=relevant_internal_names,
+        if calls:
+            python_index = _index_python_files(root)
+            ast_cache: dict[Path, ast.Module | None] = {}
+            for module_name, function_name in sorted(calls):
+                module_file = _find_module_file(root, module_name, file_index=python_index)
+                if module_file is None:
+                    continue
+                if module_file not in ast_cache:
+                    try:
+                        ast_cache[module_file] = ast.parse(
+                            module_file.read_text(encoding="utf-8-sig", errors="replace")
+                        )
+                    except (OSError, SyntaxError):
+                        ast_cache[module_file] = None
+                parsed_ast = ast_cache[module_file]
+                if parsed_ast is None:
+                    continue
+                references.extend(
+                    _python_function_references(
+                        module_file,
+                        function_name,
+                        relevant_internal_names=relevant_internal_names,
+                        parsed_ast=parsed_ast,
+                    )
                 )
-            )
 
     deduplicated: list[dict[str, Any]] = []
     seen: set[tuple[str, str, int | None, str]] = set()

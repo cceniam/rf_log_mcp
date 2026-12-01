@@ -39,7 +39,9 @@ jobs:
 
       - name: Run Ruff
         if: matrix.python-version == '3.14'
-        run: uv run --python "${{ matrix.python-version }}" ruff check .
+        run: |
+          uv run --python "${{ matrix.python-version }}" ruff check .
+          uv run --python "${{ matrix.python-version }}" ruff format --check .
 
       - name: Build distributions
         if: matrix.python-version == '3.14'

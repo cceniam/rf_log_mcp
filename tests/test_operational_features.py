@@ -16,25 +16,23 @@ def _result_xml(
     message: str = "",
     generated: str = "2026-01-01T00:00:00.000000",
 ) -> str:
-    failure_message = (
-        f'<msg time="{generated}" level="FAIL">{message}</msg>' if message else ""
-    )
+    failure_message = f'<msg time="{generated}" level="FAIL">{message}</msg>' if message else ""
     status_message = message if status == "FAIL" else ""
     return (
         '<robot generator="Robot 7.4.2 (Python 3.11 on win32)" '
         f'generated="{generated}" schemaversion="5">'
         '<suite id="s1" name="suite"><test id="s1-t1" name="test">'
         '<kw name="Should Be Equal As Strings" library="BuiltIn">'
-        '<arg>${actual}</arg><arg>${expected}</arg>'
+        "<arg>${actual}</arg><arg>${expected}</arg>"
         f'{failure_message}<status status="{status}" start="{generated}" elapsed="0.1">'
         f"{status_message}</status></kw>"
         f'<status status="{status}" start="{generated}" elapsed="0.1">'
         f"{status_message}</status></test>"
         f'<status status="{status}" start="{generated}" elapsed="0.1"/>'
-        '</suite><statistics><total>'
+        "</suite><statistics><total>"
         f'<stat pass="{1 if status == "PASS" else 0}" '
         f'fail="{1 if status == "FAIL" else 0}" skip="0">All Tests</stat>'
-        '</total><tag/><suite/></statistics><errors/></robot>'
+        "</total><tag/><suite/></statistics><errors/></robot>"
     )
 
 
@@ -161,9 +159,7 @@ def test_find_similar_incidents_matches_exact_root_cause_across_runs(
     assert payload["matches"][0]["run_id"] == second_run_id
     assert payload["matches"][0]["score"] == 1.0
     assert payload["matches"][0]["match_reasons"] == ["exact_fingerprint"]
-    assert payload["matches"][0]["evidence_uri"].startswith(
-        f"rf://runs/{second_run_id}/incidents/"
-    )
+    assert payload["matches"][0]["evidence_uri"].startswith(f"rf://runs/{second_run_id}/incidents/")
 
 
 def test_find_similar_incidents_rejects_unknown_incident(tmp_path: Path) -> None:

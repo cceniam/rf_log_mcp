@@ -25,12 +25,7 @@ dev = [
 rf-log-mcp = "rf_log_mcp.__main__:main"
 
 [tool.uv]
-required-version = "==0.11.30"
-
-[[tool.uv.index]]
-name = "aliyun"
-url = "https://mirrors.ustc.edu.cn/pypi/simple/"
-default = true
+required-version = ">=0.6"
 
 [tool.hatch.build.targets.wheel]
 packages = ["rf_log_mcp"]

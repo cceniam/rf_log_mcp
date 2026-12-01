@@ -58,19 +58,12 @@ def _unwrap(cells: list[str]) -> tuple[str, list[str]]:
 
 def _signature(name: str, args: list[str]) -> str:
     message = next(
-        (
-            value
-            for value in args
-            if value.casefold().startswith(("msg=", "message="))
-        ),
+        (value for value in args if value.casefold().startswith(("msg=", "message="))),
         "",
     )
     if message:
         return f"{_normal(name)}|{_normal(message)}"
-    stable_args = [
-        re.sub(r"\s+", " ", value.strip()).casefold()
-        for value in args[:3]
-    ]
+    stable_args = [re.sub(r"\s+", " ", value.strip()).casefold() for value in args[:3]]
     return f"{_normal(name)}|{'|'.join(stable_args)}"
 
 
@@ -150,9 +143,7 @@ def parse_robot_source(path: Path) -> tuple[list[SourceBlock], dict[str, SourceB
             conditions=[value for _, value in conditions],
         )
         current.statements.append(statement)
-    keywords = {
-        _normal(block.name): block for block in blocks if block.kind == "keyword"
-    }
+    keywords = {_normal(block.name): block for block in blocks if block.kind == "keyword"}
     return [block for block in blocks if block.kind == "test"], keywords
 
 
@@ -194,9 +185,7 @@ def _runtime_assertions_by_check(
             check_nodes.append(node)
         if not _is_assertion(node.name):
             continue
-        ancestor_names = {
-            _normal(ancestor.name) for ancestor in context.ancestors(node)
-        }
+        ancestor_names = {_normal(ancestor.name) for ancestor in context.ancestors(node)}
         for check_name in check_names & ancestor_names:
             by_check[check_name].append(node)
     return by_check, check_nodes
@@ -209,11 +198,11 @@ def build_source_validation_coverage(
     validation_gaps: list[dict[str, Any]],
 ) -> dict[str, Any]:
     run = context.run
-    candidates = [Path(source_path).expanduser()] if source_path else [
-        Path(node.source)
-        for node in run.test_nodes
-        if node.source
-    ]
+    candidates = (
+        [Path(source_path).expanduser()]
+        if source_path
+        else [Path(node.source) for node in run.test_nodes if node.source]
+    )
     source = next((path.resolve() for path in candidates if path.is_file()), None)
     if source is None:
         return {
@@ -274,10 +263,7 @@ def build_source_validation_coverage(
                     (_normal(assertion_name), source_field),
                     [],
                 )
-                gap_occurrences = sum(
-                    int(gap.get("occurrence_count", 0))
-                    for gap in matching_gaps
-                )
+                gap_occurrences = sum(int(gap.get("occurrence_count", 0)) for gap in matching_gaps)
                 gap_types = sorted({str(gap.get("type")) for gap in matching_gaps})
                 if normalized_check not in executed_checks:
                     status = "CHECK_KEYWORD_NOT_ENTERED"
@@ -299,9 +285,12 @@ def build_source_validation_coverage(
                 else:
                     status = "EXECUTED"
                 status_counts[status] = status_counts.get(status, 0) + 1
-                assertion_id = "vp_" + hashlib.sha1(
-                    f"{source}|{statement.line}|{signature}".encode()
-                ).hexdigest()[:12]
+                assertion_id = (
+                    "vp_"
+                    + hashlib.sha1(f"{source}|{statement.line}|{signature}".encode()).hexdigest()[
+                        :12
+                    ]
+                )
                 assertions.append(
                     {
                         "validation_point_id": assertion_id,
@@ -312,8 +301,7 @@ def build_source_validation_coverage(
                         "conditions": statement.conditions,
                         "status": status,
                         "runtime_counts": {
-                            value: statuses.count(value)
-                            for value in sorted(set(statuses))
+                            value: statuses.count(value) for value in sorted(set(statuses))
                         },
                         "validation_gap_types": gap_types,
                         "validation_gap_occurrences": gap_occurrences,
@@ -329,11 +317,7 @@ def build_source_validation_coverage(
                 "assertions": assertions,
             }
         )
-    all_runtime_assertions = [
-        node
-        for values in runtime_by_check.values()
-        for node in values
-    ]
+    all_runtime_assertions = [node for values in runtime_by_check.values() for node in values]
     unmapped_runtime = [
         {
             "node_id": node.id,
@@ -360,9 +344,7 @@ def build_source_validation_coverage(
         "checks": checks,
         "unmapped_runtime_assertions": unmapped_runtime[:50],
         "counts": {
-            "planned_assertions": sum(
-                check["planned_assertions"] for check in checks
-            ),
+            "planned_assertions": sum(check["planned_assertions"] for check in checks),
             "runtime_assertions": len(all_runtime_assertions),
             "unmapped_runtime_assertions": len(unmapped_runtime),
             **status_counts,

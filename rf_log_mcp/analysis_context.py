@@ -114,11 +114,7 @@ class AnalysisContext:
             self.effective_parent_by_id[node.id] = parent_id
             self.children_by_parent[parent_id].append(node)
 
-        iteration_ids = {
-            node.id
-            for node in ordered
-            if "ITERATION" in node.kind.upper()
-        }
+        iteration_ids = {node.id for node in ordered if "ITERATION" in node.kind.upper()}
         self.iteration_by_node_id = {}
         for node in ordered:
             iteration_id = None
@@ -343,9 +339,7 @@ class AnalysisContext:
                     "depth": depth,
                     "variable": event.variable,
                     "value": (
-                        event.value
-                        if len(event.value) <= 160
-                        else f"{event.value[:157]}..."
+                        event.value if len(event.value) <= 160 else f"{event.value[:157]}..."
                     ),
                     "producer": event.producer,
                     "source_kind": event.source_kind,

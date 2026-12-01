@@ -77,7 +77,9 @@ def ensure_file_unchanged(
 
 def _tail_text(path: Path, size: int = 64 * 1024) -> str:
     with path.open("rb") as stream:
-        stream.seek(max(0, path.stat().st_size - size))
+        stream.seek(0, 2)
+        end_pos = stream.tell()
+        stream.seek(max(0, end_pos - size))
         return stream.read().decode("utf-8", errors="ignore")
 
 
@@ -109,9 +111,10 @@ def probe_xml_input(path: str | Path) -> ProbedInput:
         raise IncompleteResultError("Input XML is missing the closing </robot> element.")
 
     try:
-        parser = iterparse(source, events=("start",))
-        _, root = next(parser)
-    except (ParseError, StopIteration) as exc:
+        with source.open("rb") as stream:
+            parser = iterparse(stream, events=("start",))
+            _, root = next(parser)
+    except (ParseError, StopIteration, OSError) as exc:
         raise InvalidXmlError() from exc
 
     if root.tag != "robot":

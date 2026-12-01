@@ -133,12 +133,6 @@ def _node_args(model: Any) -> list[str]:
     return _string_list(getattr(model, "args", []))
 
 
-def _node_assign(model: Any) -> list[str]:
-    if _model_class_name(model) not in {"Keyword", "For", "ForIteration", "Var"}:
-        return []
-    return _string_list(getattr(model, "assign", []))
-
-
 def _node_source(model: Any) -> str | None:
     source = getattr(model, "source", None)
     return str(source) if source else None
@@ -238,7 +232,8 @@ class _ResultCollector(ResultVisitor):
 
     def _add_node(self, model: Any, *, kind: str | None = None) -> None:
         node_id = self._model_id(model, create=True)
-        assert node_id is not None
+        if node_id is None:
+            raise ValueError("Unable to determine node id for parsed Robot model.")
         parent = _safe_attr(model, "parent")
         parent_id = self._model_id(parent) or "run"
         node_kind = _node_kind(model, kind)
@@ -258,6 +253,12 @@ class _ResultCollector(ResultVisitor):
             if node_kind == "ITERATION" and isinstance(raw_assign, Mapping)
             else _string_list(raw_values)
         )
+        raw_flavor = _safe_attr(model, "flavor")
+        raw_condition = _safe_attr(model, "condition")
+        raw_pattern_type = _safe_attr(model, "pattern_type")
+        raw_var_name = _safe_attr(model, "name") if node_kind == "VAR" else None
+        raw_scope = _safe_attr(model, "scope")
+        raw_separator = _safe_attr(model, "separator")
         self.nodes.append(
             NodeRecord(
                 id=node_id,
@@ -278,43 +279,19 @@ class _ResultCollector(ResultVisitor):
                 ref_uri=_ref_uri(self.run_id, node_id),
                 args=_node_args(model),
                 assign=variables,
-                flavor=(
-                    str(_safe_attr(model, "flavor"))
-                    if _safe_attr(model, "flavor") is not None
-                    else None
-                ),
+                flavor=str(raw_flavor) if raw_flavor is not None else None,
                 variables=variables,
                 values=values,
                 phase=_node_phase(model),
-                condition=(
-                    str(_safe_attr(model, "condition"))
-                    if _safe_attr(model, "condition") is not None
-                    else None
-                ),
+                condition=str(raw_condition) if raw_condition is not None else None,
                 patterns=_string_list(_safe_attr(model, "patterns")),
-                pattern_type=(
-                    str(_safe_attr(model, "pattern_type"))
-                    if _safe_attr(model, "pattern_type") is not None
-                    else None
-                ),
-                variable_name=(
-                    str(_safe_attr(model, "name"))
-                    if node_kind == "VAR" and _safe_attr(model, "name") is not None
-                    else None
-                ),
+                pattern_type=str(raw_pattern_type) if raw_pattern_type is not None else None,
+                variable_name=str(raw_var_name) if raw_var_name is not None else None,
                 variable_value=(
                     _string_list(_safe_attr(model, "value")) if node_kind == "VAR" else []
                 ),
-                scope=(
-                    str(_safe_attr(model, "scope"))
-                    if _safe_attr(model, "scope") is not None
-                    else None
-                ),
-                separator=(
-                    str(_safe_attr(model, "separator"))
-                    if _safe_attr(model, "separator") is not None
-                    else None
-                ),
+                scope=str(raw_scope) if raw_scope is not None else None,
+                separator=str(raw_separator) if raw_separator is not None else None,
                 handled_failure=_node_failure_is_handled(model),
                 source=_node_source(model),
                 line=_node_line(model),
@@ -326,7 +303,7 @@ class _ResultCollector(ResultVisitor):
         if not message_id:
             return
         parent = getattr(model, "parent", None)
-        parent_id = getattr(parent, "id", None)
+        parent_id = self._model_id(parent)
         self.messages.append(
             MessageRecord(
                 id=message_id,

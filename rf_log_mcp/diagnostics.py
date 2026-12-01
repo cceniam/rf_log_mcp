@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from typing import Any
 
@@ -12,10 +12,7 @@ from rf_log_mcp.advanced_analysis import _assertion_spec, _business_field
 from rf_log_mcp.analysis_context import AnalysisContext, base_variable
 from rf_log_mcp.domain.models import NodeRecord, NormalizedRun
 from rf_log_mcp.rule_engine import RuleEngine, load_rule_engine
-
-
-def estimate_tokens(value: Any) -> int:
-    return max(1, len(json.dumps(value, ensure_ascii=False)) // 4)
+from rf_log_mcp.utils import estimate_tokens  # noqa: F401
 
 
 def stable_id(prefix: str, *parts: str) -> str:
@@ -137,9 +134,7 @@ def build_incidents(
     for group in groups:
         classification = group.get("classification") or "assertion"
         message = str(group.get("message", ""))
-        matched_rule = engine.classify(
-            " ".join((message, str(group.get("fingerprint", ""))))
-        )
+        matched_rule = engine.classify(" ".join((message, str(group.get("fingerprint", "")))))
         family = None
         title_override = None
         rule_id = None
@@ -158,8 +153,7 @@ def build_incidents(
             data_mapping_by_test[test_scope] = key
         elif classification == "formatting":
             key = (
-                f"formatting|{test_scope}|{','.join(sorted(fields))}|"
-                f"{group.get('difference_type')}"
+                f"formatting|{test_scope}|{','.join(sorted(fields))}|{group.get('difference_type')}"
             )
         elif classification == "connection":
             family = family or group.get("fingerprint")
@@ -182,10 +176,7 @@ def build_incidents(
         bucket["phases"].update(group.get("phases", []))
         bucket["occurrence_count"] += group.get("occurrence_count", 0)
         first_sequence = min(
-            (
-                _node_sequence(context, item.get("node_id"))
-                for item in group.get("occurrences", [])
-            ),
+            (_node_sequence(context, item.get("node_id")) for item in group.get("occurrences", [])),
             default=10**12,
         )
         bucket["first_sequence"] = min(bucket["first_sequence"], first_sequence)
@@ -204,9 +195,7 @@ def build_incidents(
         gap_type = gap["type"]
         field = gap.get("field") or "unknown"
         tests = {
-            example["test_id"]
-            for example in gap.get("examples", [])
-            if example.get("test_id")
+            example["test_id"] for example in gap.get("examples", []) if example.get("test_id")
         }
         test_scope = ",".join(sorted(tests)) or "run"
         mapping_key = data_mapping_by_test.get(test_scope)
@@ -220,11 +209,7 @@ def build_incidents(
             key = f"validation|{test_scope}|{gap_type}|{field}"
         bucket = bucket_for(
             key,
-            classification=(
-                buckets[key]["classification"]
-                if key in buckets
-                else "validation"
-            ),
+            classification=(buckets[key]["classification"] if key in buckets else "validation"),
             confidence=_confidence_for("validation", gap_type),
             symptom=gap.get("reason", ""),
         )
@@ -236,10 +221,7 @@ def build_incidents(
         bucket["test_ids"].update(tests)
         bucket["occurrence_count"] += gap.get("occurrence_count", 0)
         first_sequence = min(
-            (
-                _node_sequence(context, item.get("node_id"))
-                for item in gap.get("examples", [])
-            ),
+            (_node_sequence(context, item.get("node_id")) for item in gap.get("examples", [])),
             default=10**12,
         )
         bucket["first_sequence"] = min(bucket["first_sequence"], first_sequence)
@@ -280,11 +262,7 @@ def build_incidents(
                 None if bucket["first_sequence"] == 10**12 else bucket["first_sequence"]
             ),
             "symptoms": bucket["symptoms"],
-            "family": (
-                next(iter(bucket["families"]))
-                if len(bucket["families"]) == 1
-                else None
-            ),
+            "family": (next(iter(bucket["families"])) if len(bucket["families"]) == 1 else None),
             "rule_ids": sorted(bucket["rule_ids"]),
             "why_confidence": [
                 {
@@ -317,9 +295,7 @@ def build_incidents(
             "source_references": [],
         }
         if classification in {"data_mapping", "parsing"}:
-            incident["artifact_paths"] = [
-                item["path"] for item in artifacts[:4]
-            ]
+            incident["artifact_paths"] = [item["path"] for item in artifacts[:4]]
             incident["source_references"] = source_references[:6]
         incidents.append(incident)
 
@@ -407,9 +383,7 @@ def build_timeline(
                 if event is not None:
                     source_events.append(event)
             source_event = (
-                min(source_events, key=lambda item: item.sequence)
-                if source_events
-                else None
+                min(source_events, key=lambda item: item.sequence) if source_events else None
             )
             events.append(
                 {
@@ -537,9 +511,7 @@ def build_causal_graph(incidents: list[dict[str, Any]]) -> dict[str, Any]:
                 item.get("first_sequence") or 10**12,
             ),
         )
-        connection_roots = [
-            item for item in ordered if item.get("classification") == "connection"
-        ]
+        connection_roots = [item for item in ordered if item.get("classification") == "connection"]
         if connection_roots:
             root = connection_roots[0]
             for later in connection_roots[1:]:
@@ -608,17 +580,13 @@ def build_causal_graph(incidents: list[dict[str, Any]]) -> dict[str, Any]:
         if cached is not None:
             return cached
         result: set[str] = set()
-        stack = [
-            edge["effect_incident_id"] for edge in outgoing.get(incident_id, [])
-        ]
+        stack = [edge["effect_incident_id"] for edge in outgoing.get(incident_id, [])]
         while stack:
             current = stack.pop()
             if current in result:
                 continue
             result.add(current)
-            stack.extend(
-                edge["effect_incident_id"] for edge in outgoing.get(current, [])
-            )
+            stack.extend(edge["effect_incident_id"] for edge in outgoing.get(current, []))
         descendants_cache[incident_id] = result
         return result
 
@@ -628,14 +596,10 @@ def build_causal_graph(incidents: list[dict[str, Any]]) -> dict[str, Any]:
         incident["root_incident_id"] = root_id
         direct_edges = incoming.get(incident_id, [])
         incident["direct_cause"] = (
-            max(direct_edges, key=lambda edge: edge["confidence"])
-            if direct_edges
-            else None
+            max(direct_edges, key=lambda edge: edge["confidence"]) if direct_edges else None
         )
 
-    total_occurrences = sum(
-        max(1, incident.get("occurrence_count", 0)) for incident in incidents
-    )
+    total_occurrences = sum(max(1, incident.get("occurrence_count", 0)) for incident in incidents)
     root_candidates: list[dict[str, Any]] = []
     for incident in incidents:
         incident_id = incident["incident_id"]
@@ -643,8 +607,7 @@ def build_causal_graph(incidents: list[dict[str, Any]]) -> dict[str, Any]:
             continue
         explained_ids = {incident_id, *descendants(incident_id)}
         explained_occurrences = sum(
-            max(1, by_id[item].get("occurrence_count", 0))
-            for item in explained_ids
+            max(1, by_id[item].get("occurrence_count", 0)) for item in explained_ids
         )
         root_candidates.append(
             {
@@ -720,9 +683,7 @@ def build_validation_matrix(
     validation_gaps: list[dict[str, Any]],
     context: AnalysisContext,
 ) -> dict[str, Any]:
-    gap_counts_by_field: dict[str, dict[str, int]] = defaultdict(
-        lambda: defaultdict(int)
-    )
+    gap_counts_by_field: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for gap in validation_gaps:
         gap_counts_by_field[gap.get("field") or "unknown"][gap["type"]] += gap.get(
             "occurrence_count", 0
@@ -799,10 +760,9 @@ def build_validation_matrix(
     for field, gap_counts in gap_counts_by_field.items():
         record = fields[field]
         record["ineffective_pass"] += gap_counts.get("EMPTY_EQUALS_EMPTY", 0)
-        record["skipped_due_invalid_input"] += (
-            gap_counts.get("PARSE_FAILED_THEN_SKIPPED", 0)
-            + gap_counts.get("REQUIRED_OPERAND_EMPTY", 0)
-        )
+        record["skipped_due_invalid_input"] += gap_counts.get(
+            "PARSE_FAILED_THEN_SKIPPED", 0
+        ) + gap_counts.get("REQUIRED_OPERAND_EMPTY", 0)
     totals = defaultdict(int)
     matrix: list[dict[str, Any]] = []
     for field, record in fields.items():
@@ -850,9 +810,7 @@ def build_data_lineage(
                 node = context.nodes_by_id.get(occurrence.get("node_id"))
                 if node is None:
                     continue
-                variables = list(
-                    (occurrence.get("resolved_context") or {}).keys()
-                )[:4]
+                variables = list((occurrence.get("resolved_context") or {}).keys())[:4]
                 for variable in variables:
                     steps = context.trace_variable(node, variable, max_depth=4)
                     if steps:
@@ -861,10 +819,7 @@ def build_data_lineage(
                                 "target_variable": variable,
                                 "target_node_id": node.id,
                                 "origins": sorted(
-                                    {
-                                        step.get("source_kind", "runtime")
-                                        for step in steps
-                                    }
+                                    {step.get("source_kind", "runtime") for step in steps}
                                 ),
                                 "steps": steps,
                             }
@@ -910,19 +865,13 @@ def build_three_way_comparison(
                     key: item["value"]
                     for key, item in provenance.items()
                     if item["source_kind"] == "artifact_parsed"
-                    or any(
-                        marker in key.casefold()
-                        for marker in ("fist", "pdf", "report")
-                    )
+                    or any(marker in key.casefold() for marker in ("fist", "pdf", "report"))
                 }
                 system_values = {
                     key: item["value"]
                     for key, item in provenance.items()
                     if item["source_kind"] == "system_api"
-                    or any(
-                        marker in key.casefold()
-                        for marker in ("hdm", "redfish", "api")
-                    )
+                    or any(marker in key.casefold() for marker in ("hdm", "redfish", "api"))
                 }
                 derived_values = {
                     key: item["value"]
@@ -985,51 +934,62 @@ def query_context(
     normalized_phases = {value.upper() for value in phases or []}
     normalized_kinds = {value.upper() for value in kinds or []}
     query = (text or "").casefold()
+    keyword_query = (keyword or "").casefold()
     variable_query = (variable or "").casefold()
     items: list[dict[str, Any]] = []
-    for node in context.ordered_nodes:
-        if normalized_levels:
-            continue
-        if normalized_statuses and (node.status or "").upper() not in normalized_statuses:
-            continue
-        if normalized_phases and node.phase.upper() not in normalized_phases:
-            continue
-        if normalized_kinds and node.kind.upper() not in normalized_kinds:
-            continue
-        if test_id and node.owner_test_id != test_id and node.id != test_id:
-            continue
-        if sequence_from is not None and node.sequence < sequence_from:
-            continue
-        if sequence_to is not None and node.sequence > sequence_to:
-            continue
-        searchable = " ".join(
-            [node.name, node.message or "", *node.args, *node.assign]
+    if not normalized_levels:
+        start_idx = (
+            bisect_left(context.node_sequences, sequence_from) if sequence_from is not None else 0
         )
-        if query and query not in searchable.casefold():
-            continue
-        if keyword and keyword.casefold() not in node.name.casefold():
-            continue
-        if variable_query and variable_query not in searchable.casefold():
-            continue
-        items.append(
-            {
-                "type": "node",
-                "sequence": node.sequence,
-                "node_id": node.id,
-                "test_id": node.owner_test_id,
-                "kind": node.kind,
-                "name": node.name,
-                "status": node.status,
-                "phase": node.phase,
-                "args": node.args[:6],
-                "assign": node.assign[:6],
-                "ref_uri": node.ref_uri,
-            }
+        end_idx = (
+            bisect_right(context.node_sequences, sequence_to)
+            if sequence_to is not None
+            else len(context.ordered_nodes)
         )
+        for node in context.ordered_nodes[start_idx:end_idx]:
+            if normalized_statuses and (node.status or "").upper() not in normalized_statuses:
+                continue
+            if normalized_phases and node.phase.upper() not in normalized_phases:
+                continue
+            if normalized_kinds and node.kind.upper() not in normalized_kinds:
+                continue
+            if test_id and node.owner_test_id != test_id and node.id != test_id:
+                continue
+            if keyword_query and keyword_query not in node.name.casefold():
+                continue
+            if query or variable_query:
+                searchable = " ".join(
+                    [node.name, node.message or "", *node.args, *node.assign]
+                ).casefold()
+                if query and query not in searchable:
+                    continue
+                if variable_query and variable_query not in searchable:
+                    continue
+            items.append(
+                {
+                    "type": "node",
+                    "sequence": node.sequence,
+                    "node_id": node.id,
+                    "test_id": node.owner_test_id,
+                    "kind": node.kind,
+                    "name": node.name,
+                    "status": node.status,
+                    "phase": node.phase,
+                    "args": node.args[:6],
+                    "assign": node.assign[:6],
+                    "ref_uri": node.ref_uri,
+                }
+            )
     for message in context.run.messages:
         if normalized_levels and message.level.upper() not in normalized_levels:
             continue
-        if normalized_statuses or normalized_phases or normalized_kinds or keyword:
+        if sequence_from is not None and message.sequence < sequence_from:
+            continue
+        if sequence_to is not None and message.sequence > sequence_to:
+            continue
+        if test_id and message.owner_test_id != test_id:
+            continue
+        if normalized_statuses or normalized_phases or normalized_kinds or keyword_query:
             parent = context.nodes_by_id.get(message.parent_id or "")
             if parent is None:
                 continue
@@ -1039,18 +999,14 @@ def query_context(
                 continue
             if normalized_kinds and parent.kind.upper() not in normalized_kinds:
                 continue
-            if keyword and keyword.casefold() not in parent.name.casefold():
+            if keyword_query and keyword_query not in parent.name.casefold():
                 continue
-        if test_id and message.owner_test_id != test_id:
-            continue
-        if sequence_from is not None and message.sequence < sequence_from:
-            continue
-        if sequence_to is not None and message.sequence > sequence_to:
-            continue
-        if query and query not in message.message.casefold():
-            continue
-        if variable_query and variable_query not in message.message.casefold():
-            continue
+        if query or variable_query:
+            lowered_message = message.message.casefold()
+            if query and query not in lowered_message:
+                continue
+            if variable_query and variable_query not in lowered_message:
+                continue
         items.append(
             {
                 "type": "message",
@@ -1075,10 +1031,7 @@ def build_first_divergence(
     """Align semantic node occurrences and report the earliest useful divergence."""
 
     def stream(context: AnalysisContext) -> dict[tuple[str, int], NodeRecord]:
-        tests = {
-            node.id: node.longname or node.name
-            for node in context.run.test_nodes
-        }
+        tests = {node.id: node.longname or node.name for node in context.run.test_nodes}
         seen: dict[str, int] = defaultdict(int)
         result: dict[tuple[str, int], NodeRecord] = {}
         for node in context.ordered_nodes:
@@ -1199,11 +1152,7 @@ def build_first_divergence(
         ]
     )
     return {
-        "first_actionable_divergence": (
-            first_failure
-            or first_failing_status
-            or first_value
-        ),
+        "first_actionable_divergence": (first_failure or first_failing_status or first_value),
         "first_status_divergence": first_status,
         "first_failure_divergence": first_failure,
         "first_value_divergence": first_value,

@@ -13,9 +13,7 @@ from rf_log_mcp.storage.sqlite_store import RunStore
 
 def result_xml(status: str, message: str = "") -> str:
     keyword_message = (
-        f'<msg time="2026-01-01T00:00:00.000000" level="FAIL">{message}</msg>'
-        if message
-        else ""
+        f'<msg time="2026-01-01T00:00:00.000000" level="FAIL">{message}</msg>' if message else ""
     )
     escaped_status_message = message if status == "FAIL" else ""
     return (
@@ -23,8 +21,8 @@ def result_xml(status: str, message: str = "") -> str:
         'generated="2026-01-01T00:00:00.000000" schemaversion="5">'
         '<suite id="s1" name="s"><test id="s1-t1" name="t">'
         '<kw name="Should Be Equal As Strings" library="BuiltIn">'
-        '<arg>${a}</arg><arg>${b}</arg>'
-        f"{keyword_message}<status status=\"{status}\" "
+        "<arg>${a}</arg><arg>${b}</arg>"
+        f'{keyword_message}<status status="{status}" '
         'start="2026-01-01T00:00:00.000000" elapsed="0.1">'
         f"{escaped_status_message}</status></kw>"
         f'<status status="{status}" start="2026-01-01T00:00:00.000000" '
@@ -33,7 +31,7 @@ def result_xml(status: str, message: str = "") -> str:
         'elapsed="0.1"/></suite><statistics><total>'
         f'<stat pass="{1 if status == "PASS" else 0}" '
         f'fail="{1 if status == "FAIL" else 0}" skip="0">All Tests</stat>'
-        '</total><tag/><suite/></statistics><errors/></robot>'
+        "</total><tag/><suite/></statistics><errors/></robot>"
     )
 
 

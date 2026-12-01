@@ -28,13 +28,12 @@ def _status_label(item: dict[str, Any]) -> str:
 
 
 def _scan_xml(path: Path) -> dict[str, Any]:
+    stat = path.stat()
     item: dict[str, Any] = {
         "path": str(path),
         "name": path.name,
-        "bytes": path.stat().st_size,
-        "modified": datetime.fromtimestamp(path.stat().st_mtime).isoformat(
-            timespec="seconds"
-        ),
+        "bytes": stat.st_size,
+        "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
         "source_format": "xml",
         "generator": None,
         "generated": None,
@@ -49,35 +48,40 @@ def _scan_xml(path: Path) -> dict[str, Any]:
         "error": None,
     }
     stack: list[str] = []
+    root = None
     try:
-        for event, element in iterparse(path, events=("start", "end")):
-            tag = element.tag.rsplit("}", 1)[-1]
-            if event == "start":
-                stack.append(tag)
-                if len(stack) == 1:
-                    item["generator"] = element.attrib.get("generator")
-                    item["generated"] = element.attrib.get("generated")
-                    item["schemaversion"] = element.attrib.get("schemaversion")
-                continue
+        with path.open("rb") as stream:
+            for event, element in iterparse(stream, events=("start", "end")):
+                tag = element.tag.rsplit("}", 1)[-1]
+                if event == "start":
+                    stack.append(tag)
+                    if len(stack) == 1:
+                        root = element
+                        item["generator"] = element.attrib.get("generator")
+                        item["generated"] = element.attrib.get("generated")
+                        item["schemaversion"] = element.attrib.get("schemaversion")
+                    continue
 
-            parent = stack[-2] if len(stack) > 1 else None
-            if tag == "msg":
-                level = element.attrib.get("level", "").upper()
-                if level == "FAIL":
-                    item["raw_fail_messages"] += 1
-                elif level == "ERROR":
-                    item["raw_error_messages"] += 1
-            elif tag == "status" and parent == "test":
-                item["tests"] += 1
-                status = element.attrib.get("status", "").upper()
-                if status == "PASS":
-                    item["passed_tests"] += 1
-                elif status == "FAIL":
-                    item["failed_tests"] += 1
-                elif status in {"SKIP", "NOT RUN"}:
-                    item["skipped_tests"] += 1
-            stack.pop()
-            element.clear()
+                parent = stack[-2] if len(stack) > 1 else None
+                if tag == "msg":
+                    level = element.attrib.get("level", "").upper()
+                    if level == "FAIL":
+                        item["raw_fail_messages"] += 1
+                    elif level == "ERROR":
+                        item["raw_error_messages"] += 1
+                elif tag == "status" and parent == "test":
+                    item["tests"] += 1
+                    status = element.attrib.get("status", "").upper()
+                    if status == "PASS":
+                        item["passed_tests"] += 1
+                    elif status == "FAIL":
+                        item["failed_tests"] += 1
+                    elif status in {"SKIP", "NOT RUN"}:
+                        item["skipped_tests"] += 1
+                stack.pop()
+                element.clear()
+                if root is not None and len(stack) == 1:
+                    root.clear()
     except Exception as exc:
         item["malformed"] = True
         item["error"] = f"{type(exc).__name__}: {exc}"
@@ -220,13 +224,10 @@ def scan_result_directory(
     size = min(max(page_size, 1), 100)
     iterator = root.rglob("*") if recursive else root.glob("*")
     paths = sorted(
-        path
-        for path in iterator
-        if path.is_file() and path.suffix.lower() in {".xml", ".json"}
+        path for path in iterator if path.is_file() and path.suffix.lower() in {".xml", ".json"}
     )
     items = [
-        _scan_xml(path) if path.suffix.lower() == ".xml" else _scan_json(path)
-        for path in paths
+        _scan_xml(path) if path.suffix.lower() == ".xml" else _scan_json(path) for path in paths
     ]
 
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -247,9 +248,7 @@ def scan_result_directory(
                 "failed_tests": sum(value["failed_tests"] for value in chronological),
                 "raw_fail_messages": sum(value["raw_fail_messages"] for value in chronological),
                 "unstable": counts["PASS"] > 0 and counts["FAIL"] > 0,
-                "status_sequence": _sequence(
-                    [value["status"] for value in chronological[-12:]]
-                ),
+                "status_sequence": _sequence([value["status"] for value in chronological[-12:]]),
                 "latest": {
                     "path": latest["path"],
                     "status": latest["status"],
@@ -372,9 +371,7 @@ def scan_result_directory(
         payload["estimated_tokens"] = estimate_tokens(payload)
     returned = len(payload["files"])
     payload["next_cursor"] = (
-        encode_cursor(offset + returned)
-        if offset + returned < len(selected)
-        else None
+        encode_cursor(offset + returned) if offset + returned < len(selected) else None
     )
     payload["page_truncated"] = payload["next_cursor"] is not None
     payload["truncated"] = payload["budget_truncated"] or payload["page_truncated"]

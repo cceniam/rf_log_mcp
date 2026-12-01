@@ -158,9 +158,7 @@ def test_tree_projects_compresses_and_preserves_diagnostic_fields(tmp_path: Path
         "ITERATION_GROUP",
     ]
     assert [item["node_id"] for item in failures["items"]] == ["i31"]
-    assert "source" not in service.get_view(
-        run_id, view="tree", selector="loop"
-    )["current_node"]
+    assert "source" not in service.get_view(run_id, view="tree", selector="loop")["current_node"]
     expanded = service.get_view(
         run_id,
         view="tree",
@@ -174,9 +172,7 @@ def test_tree_projects_compresses_and_preserves_diagnostic_fields(tmp_path: Path
 def test_tree_cursor_is_bound_to_selector_and_projection(tmp_path: Path) -> None:
     service = RfLogService(RunStore(tmp_path / "cursor.sqlite3"))
     run_id = service.store.put_run(_iteration_run())
-    first = service.get_view(
-        run_id, view="tree", selector="loop", projection="all", page_size=1
-    )
+    first = service.get_view(run_id, view="tree", selector="loop", projection="all", page_size=1)
     assert first["next_cursor"]
     with pytest.raises(InvalidCursorError):
         service.get_view(
@@ -222,8 +218,7 @@ def test_normalized_indexes_and_failed_rebuild_are_atomic(tmp_path: Path) -> Non
             "SELECT html FROM messages WHERE run_id = ? AND message_id = 'm1'", (run_id,)
         ).fetchone()[0]
         root_json = connection.execute(
-            "SELECT details_json, diagnostics_json FROM nodes "
-            "WHERE run_id = ? AND node_id = 'run'",
+            "SELECT details_json, diagnostics_json FROM nodes WHERE run_id = ? AND node_id = 'run'",
             (run_id,),
         ).fetchone()
         loop_json = connection.execute(
@@ -231,14 +226,10 @@ def test_normalized_indexes_and_failed_rebuild_are_atomic(tmp_path: Path) -> Non
             "WHERE run_id = ? AND node_id = 'loop'",
             (run_id,),
         ).fetchone()
-        run_columns = {
-            row[1] for row in connection.execute("PRAGMA table_info(runs)")
-        }
+        run_columns = {row[1] for row in connection.execute("PRAGMA table_info(runs)")}
         tables = {
             row[0]
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            )
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
     assert (complete, node_count, error_count, html) == (1, len(original.nodes), 1, 1)
     assert tuple(root_json) == ("{}", "{}")
@@ -261,9 +252,10 @@ def test_normalized_indexes_and_failed_rebuild_are_atomic(tmp_path: Path) -> Non
     assert reloaded_loop.source == "suite.robot"
     assert reloaded_loop.line == 12
     with sqlite3.connect(db_path) as connection:
-        assert connection.execute(
-            "SELECT complete FROM runs WHERE id = ?", (run_id,)
-        ).fetchone()[0] == 1
+        assert (
+            connection.execute("SELECT complete FROM runs WHERE id = ?", (run_id,)).fetchone()[0]
+            == 1
+        )
 
 
 def test_payload_only_database_is_rejected_with_rebuild_guidance(tmp_path: Path) -> None:
@@ -286,9 +278,7 @@ def test_payload_only_database_is_rejected_with_rebuild_guidance(tmp_path: Path)
     with sqlite3.connect(db_path) as connection:
         tables = {
             row[0]
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            )
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
             if not row[0].startswith("sqlite_")
         }
     assert tables == {"runs"}
@@ -390,9 +380,7 @@ def test_github_normalized_database_without_payload_json_is_readable(tmp_path: P
         columns = {row[1] for row in connection.execute("PRAGMA table_info(runs)")}
         tables = {
             row[0]
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            )
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
     assert "payload_json" not in columns
     assert "tests" not in tables

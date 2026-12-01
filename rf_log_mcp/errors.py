@@ -108,3 +108,24 @@ class ExperienceNotFoundError(RfLogMcpError):
             "EXPERIENCE_NOT_FOUND",
             f"Experience '{experience_id}' does not exist.",
         )
+
+
+class IncidentNotFoundError(RfLogMcpError):
+    def __init__(self, incident_id: str) -> None:
+        super().__init__(
+            "INCIDENT_NOT_FOUND",
+            f"Incident '{incident_id}' does not exist.",
+        )
+
+
+class FailureGroupNotFoundError(RfLogMcpError):
+    def __init__(self, group_id: str) -> None:
+        super().__init__(
+            "FAILURE_GROUP_NOT_FOUND",
+            f"Failure group '{group_id}' does not exist.",
+        )
+
+
+class InvalidRuleConfigError(RfLogMcpError):
+    def __init__(self, message: str) -> None:
+        super().__init__("INVALID_RULE_CONFIG", message)

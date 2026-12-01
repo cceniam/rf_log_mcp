@@ -90,7 +90,40 @@ The experience layer is deliberately advisory:
 Complete logs remain the source of truth. The library stores normalized
 signatures, compact provenance, review fields, and feedback—not full log copies.
 
-## Notable 0.3.0 improvements
+## Architecture
+
+```text
+rf_log_mcp/
+├── server/app.py              # FastMCP tool/resource bindings & lazy service wiring
+├── services/                  # Application service layer (composed into RfLogService)
+│   ├── base.py                # Shared caches, candidate discovery & derived analysis orchestration
+│   ├── ingest.py              # Result parsing, fast/deep indexing, scanning & artifact snapshots
+│   ├── analysis.py            # Views, root-cause diagnosis, event queries, comparisons & packs
+│   ├── batch.py               # Latest-valid selection, batch triage & chronological run series
+│   └── experience.py          # Advisory experience learning, review, search & recommendation
+├── storage/                   # SQLite WAL persistence (composed into RunStore)
+│   ├── connection.py          # Connection pragmas, schema init/validation & FTS5 setup
+│   ├── sqlite_store.py        # Normalized runs/nodes/messages/errors & LRU cache
+│   ├── cache_repo.py          # Persistent view cache, analysis cache & artifact snapshots
+│   └── experience_repo.py     # Experience library, evidence, feedback & FTS5 search
+├── parsers/                   # Input gating and Robot Framework XML/JSON adapters
+├── domain/                    # Dataclass execution models and Pydantic MCP schemas
+├── rules/default.json         # Versioned deterministic diagnostic rules
+├── analysis_context.py        # Linear-time ancestry, iteration & assignment indexes
+├── advanced_analysis.py       # Validation gaps, artifact inspection & source references
+├── diagnostics.py             # Incidents, causal graph, timeline, lineage & divergence
+├── source_validation.py       # Robot source CHECK plan vs runtime assertion coverage
+├── scanner.py                 # Streaming directory-level triage scanner
+├── views.py                   # Tree projections, step window, failure path & summary builders
+└── utils.py                   # Shared token estimation, text truncation & keyword normalization
+```
+
+## Development milestones (historical)
+
+The sections below summarize internal milestone increments merged into the
+current `0.2.1` release.
+
+### Milestone 0.3.0 improvements
 
 - Scans an entire result directory in one MCP call and identifies malformed
   files, failed runs, passing runs with internal FAIL messages, unstable
@@ -110,7 +143,7 @@ signatures, compact provenance, review fields, and feedback—not full log copie
 - Compacts suite/tag statistics so `summary` can honor its response budget on
   large runs.
 
-## Notable 0.4.0 improvements
+### Milestone 0.4.0 improvements
 
 - Groups dynamic assertion messages by business field and difference shape.
   Whitespace-only differences remain separate from suspected parser column
@@ -132,7 +165,7 @@ signatures, compact provenance, review fields, and feedback—not full log copie
   1,200-token response. Repeated examples and secondary evidence are removed
   first and remain queryable through detailed views.
 
-## Notable 0.5.0 improvements
+### Milestone 0.5.0 improvements
 
 - Separates symptom groups (`group_id`) from root-cause incidents
   (`incident_id`). Related parser column shifts and repeated connection
@@ -155,7 +188,7 @@ signatures, compact provenance, review fields, and feedback—not full log copie
   `target_exceeded` when necessary, and never deletes returned incident or
   validation-gap summaries just to meet a number.
 
-## Notable 0.1.1 improvements
+### Milestone 0.1.1 / 0.2.x consolidation
 
 - Adds a conservative incident causal graph. Every causal edge states its
   evidence; competing roots and unexplained symptoms remain visible.

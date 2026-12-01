@@ -125,9 +125,7 @@ class ImprovedViewTests(unittest.TestCase):
         self.assertEqual(payload["counts"]["effective_leaf_failures"], 2)
         self.assertEqual(payload["counts"]["tests_with_direct_failures"], 1)
         self.assertEqual(payload["counts"]["tests_inherited_only"], 1)
-        suite_group = next(
-            group for group in payload["groups"] if group["message"] == "409 != 200"
-        )
+        suite_group = next(group for group in payload["groups"] if group["message"] == "409 != 200")
         self.assertEqual(suite_group["scope"], "suite")
         self.assertEqual(suite_group["test_count"], 2)
 
@@ -166,9 +164,7 @@ class ImprovedViewTests(unittest.TestCase):
             if group["message"] == "hdm login failed!!: 0 != -1"
         )
         teardown_index = next(
-            index
-            for index, group in enumerate(groups)
-            if group["message"] == "Connection not open"
+            index for index, group in enumerate(groups) if group["message"] == "Connection not open"
         )
 
         self.assertEqual(groups[teardown_index]["classification"], "cascade")
@@ -220,9 +216,7 @@ class ImprovedViewTests(unittest.TestCase):
             page_size=25,
         ).model_dump()
 
-        self.assertTrue(
-            any(item.get("node_id") == "k1" for item in payload["items"])
-        )
+        self.assertTrue(any(item.get("node_id") == "k1" for item in payload["items"]))
 
 
 if __name__ == "__main__":

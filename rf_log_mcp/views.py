@@ -31,18 +31,7 @@ from rf_log_mcp.errors import (
     NodeOutsideTestError,
     TestNotFoundError,
 )
-
-
-def estimate_tokens(payload: dict[str, Any]) -> int:
-    return max(1, len(json.dumps(payload, ensure_ascii=False)) // 4)
-
-
-def truncate_text(value: str | None, max_chars: int) -> str | None:
-    if value is None or len(value) <= max_chars:
-        return value
-    if max_chars <= 3:
-        return value[:max_chars]
-    return f"{value[: max_chars - 3]}..."
+from rf_log_mcp.utils import estimate_tokens, truncate_text
 
 
 def encode_cursor(offset: int) -> str:
@@ -64,9 +53,7 @@ def decode_cursor(cursor: str | None) -> int:
     return offset
 
 
-def _encode_tree_cursor(
-    offset: int, *, run_id: int, selector: str | None, projection: str
-) -> str:
+def _encode_tree_cursor(offset: int, *, run_id: int, selector: str | None, projection: str) -> str:
     raw = json.dumps(
         {
             "offset": offset,
@@ -291,19 +278,17 @@ def _looks_like_slot(value: str) -> bool:
 def _difference_type(field: str, fist_value: str, hdm_value: str) -> str:
     left = fist_value.strip()
     right = hdm_value.strip()
-    if (
-        ("型号" in field and _CAPACITY_VALUE_PATTERN.search(left))
-        or (
-            "槽位" in field
-            and _looks_like_slot(right)
-            and bool(_MODEL_TOKEN_PATTERN.search(left))
-            and re.search(r"[A-Za-z]", left)
-        )
+    if ("型号" in field and _CAPACITY_VALUE_PATTERN.search(left)) or (
+        "槽位" in field
+        and _looks_like_slot(right)
+        and bool(_MODEL_TOKEN_PATTERN.search(left))
+        and re.search(r"[A-Za-z]", left)
     ):
         return "suspected_column_shift"
-    if left.casefold() != right.casefold() and re.sub(
-        r"\s+", "", left
-    ).casefold() == re.sub(r"\s+", "", right).casefold():
+    if (
+        left.casefold() != right.casefold()
+        and re.sub(r"\s+", "", left).casefold() == re.sub(r"\s+", "", right).casefold()
+    ):
         return "whitespace_only"
     compact_left = re.sub(r"[\W_]+", "", left, flags=re.UNICODE).casefold()
     compact_right = re.sub(r"[\W_]+", "", right, flags=re.UNICODE).casefold()
@@ -330,10 +315,15 @@ def _semantic_failure_details(
             difference,
             field,
         )
-    classification = "formatting" if difference in {
-        "whitespace_only",
-        "punctuation_only",
-    } else "assertion"
+    classification = (
+        "formatting"
+        if difference
+        in {
+            "whitespace_only",
+            "punctuation_only",
+        }
+        else "assertion"
+    )
     assertion = node.name.casefold()
     signature = f"{field}|{difference}|{assertion}"
     return signature, classification, difference, field
@@ -428,26 +418,18 @@ def build_failure_evidence(
     analysis_context = context or AnalysisContext(run)
     node_lookup = analysis_context.nodes_by_id
     messages_lookup = analysis_context.messages_by_parent
-    failed_nodes = [
-        node for node in run.nodes if (node.status or "").upper() == "FAIL"
-    ]
-    failed_parent_ids = {
-        node.parent_id for node in failed_nodes if node.parent_id is not None
-    }
+    failed_nodes = [node for node in run.nodes if (node.status or "").upper() == "FAIL"]
+    failed_parent_ids = {node.parent_id for node in failed_nodes if node.parent_id is not None}
     leaf_nodes = [
         node
         for node in failed_nodes
         if node.id not in failed_parent_ids and node.kind not in {"TEST", "SUITE"}
     ]
     handled_nodes = [
-        node
-        for node in leaf_nodes
-        if _is_handled_failure(node, node_lookup, analysis_context)
+        node for node in leaf_nodes if _is_handled_failure(node, node_lookup, analysis_context)
     ]
     effective_nodes = [
-        node
-        for node in leaf_nodes
-        if not _is_handled_failure(node, node_lookup, analysis_context)
+        node for node in leaf_nodes if not _is_handled_failure(node, node_lookup, analysis_context)
     ]
 
     failed_test_ids = {node.id for node in run.failed_tests}
@@ -469,6 +451,7 @@ def build_failure_evidence(
     from rf_log_mcp.advanced_analysis import (
         resolved_context_for_failure,
     )
+
     grouped: dict[str, dict[str, Any]] = {}
     direct_test_ids: set[str] = set()
     suite_level_failures = 0
@@ -480,9 +463,7 @@ def build_failure_evidence(
             if (message.level or "").upper() in {"FAIL", "ERROR"}
         ]
         evidence_message = (
-            direct_messages[0].message
-            if direct_messages
-            else (node.message or "").strip()
+            direct_messages[0].message if direct_messages else (node.message or "").strip()
         )
         if not evidence_message:
             continue
@@ -527,11 +508,7 @@ def build_failure_evidence(
             suite_level_failures += 1
             group["scopes"].add("suite")
             nearest_suite = max(
-                (
-                    suite
-                    for suite in suite_nodes
-                    if node.id.startswith(f"{suite.id}-")
-                ),
+                (suite for suite in suite_nodes if node.id.startswith(f"{suite.id}-")),
                 key=lambda suite: len(suite.id),
                 default=None,
             )
@@ -549,13 +526,9 @@ def build_failure_evidence(
                     None,
                 )
             if nearest_suite is not None:
-                group["impact_test_ids"].update(
-                    suite_failed_tests.get(nearest_suite.id, set())
-                )
+                group["impact_test_ids"].update(suite_failed_tests.get(nearest_suite.id, set()))
         if len(group["occurrences"]) < 3:
-            ancestors = list(
-                reversed(_ancestor_nodes(node, node_lookup, analysis_context))
-            )
+            ancestors = list(reversed(_ancestor_nodes(node, node_lookup, analysis_context)))
             group["occurrences"].append(
                 {
                     "test_id": node.owner_test_id,
@@ -582,9 +555,7 @@ def build_failure_evidence(
     groups: list[dict[str, Any]] = []
     for group in grouped.values():
         fingerprint = group["signature"]
-        group_id = "fg_" + hashlib.sha1(
-            fingerprint.encode("utf-8")
-        ).hexdigest()[:12]
+        group_id = "fg_" + hashlib.sha1(fingerprint.encode("utf-8")).hexdigest()[:12]
         groups.append(
             {
                 "group_id": group_id,
@@ -598,11 +569,7 @@ def build_failure_evidence(
                 "test_count": len(group["impact_test_ids"]),
                 "classification": group["classification"],
                 "difference_type": group["difference_type"],
-                "field": (
-                    next(iter(group["fields"]))
-                    if len(group["fields"]) == 1
-                    else "multiple"
-                ),
+                "field": (next(iter(group["fields"])) if len(group["fields"]) == 1 else "multiple"),
                 "fields": sorted(group["fields"]),
                 "likely_cascade": group["likely_cascade"],
                 "first_sequence": group["first_sequence"],
@@ -634,9 +601,7 @@ def build_failure_evidence(
         for message, scope, node_id, test_id, sequence in fallback_items:
             signature = _failure_signature(message)
             classification, likely_cascade = _failure_classification(message)
-            group_id = "fg_" + hashlib.sha1(
-                signature.encode("utf-8")
-            ).hexdigest()[:12]
+            group_id = "fg_" + hashlib.sha1(signature.encode("utf-8")).hexdigest()[:12]
             groups.append(
                 {
                     "group_id": group_id,
@@ -686,11 +651,7 @@ def build_failure_evidence(
     offset = decode_cursor(cursor)
     size = _clamp_page_size(page_size, default=20, maximum=5000)
     page = groups[offset : offset + size]
-    next_cursor = (
-        encode_cursor(offset + len(page))
-        if offset + len(page) < len(groups)
-        else None
-    )
+    next_cursor = encode_cursor(offset + len(page)) if offset + len(page) < len(groups) else None
     payload = FailureEvidencePayload(
         input_profile=run.metadata.input_profile,
         run_id=run.run_id,
@@ -702,9 +663,7 @@ def build_failure_evidence(
             "tests_with_direct_failures": len(direct_test_ids & failed_test_ids),
             "tests_inherited_only": len(failed_test_ids - direct_test_ids),
             "all_fail_messages": sum(
-                1
-                for message in run.messages
-                if (message.level or "").upper() == "FAIL"
+                1 for message in run.messages if (message.level or "").upper() == "FAIL"
             ),
             "leaf_failures": len(leaf_nodes),
             "handled_leaf_failures": len(handled_nodes),
@@ -713,10 +672,7 @@ def build_failure_evidence(
             "failure_groups": len(groups),
             "fallback_failures": sum(
                 group["scope"] == "run"
-                or (
-                    group["occurrences"]
-                    and group["occurrences"][0].get("node") == "test status"
-                )
+                or (group["occurrences"] and group["occurrences"][0].get("node") == "test status")
                 for group in groups
             ),
         },
@@ -731,10 +687,7 @@ def build_failure_evidence(
             group["signature"] = truncate_text(group["signature"], 240)
             group["occurrences"] = group["occurrences"][:1]
         payload.estimated_tokens = estimate_tokens(payload.model_dump())
-        while (
-            payload.estimated_tokens > max(budget, 200)
-            and len(payload.groups) > 1
-        ):
+        while payload.estimated_tokens > max(budget, 200) and len(payload.groups) > 1:
             payload.groups.pop()
             payload.estimated_tokens = estimate_tokens(payload.model_dump())
         payload.next_cursor = (
@@ -1026,8 +979,7 @@ def build_step_window(
                 (
                     index
                     for index, item in enumerate(payload.items)
-                    if item.get("kind") == "node"
-                    and item.get("node_id") == selected_node.id
+                    if item.get("kind") == "node" and item.get("node_id") == selected_node.id
                 ),
                 0,
             )
@@ -1063,7 +1015,9 @@ def _entry_severity(level: str | None, status: str | None = None) -> int:
     return severity
 
 
-def _tree_indexes(run: NormalizedRun) -> tuple[
+def _tree_indexes(
+    run: NormalizedRun,
+) -> tuple[
     dict[str, NodeRecord],
     dict[str, list[NodeRecord]],
     dict[str, list[MessageRecord]],
@@ -1089,33 +1043,40 @@ def _tree_aggregates(
     messages: dict[str, list[MessageRecord]],
     errors: dict[str, list[ErrorRecord]],
 ) -> dict[str, tuple[int, int]]:
+    """Compute (max_severity, failed_count) per node iteratively to avoid recursion limits."""
     result: dict[str, tuple[int, int]] = {}
     visiting: set[str] = set()
-
-    def visit(node_id: str) -> tuple[int, int]:
-        if node_id in result:
-            return result[node_id]
-        if node_id in visiting:
-            return 0, 0
-        visiting.add(node_id)
-        node = nodes[node_id]
-        severity = _entry_severity(None, node.status)
-        failed_count = int((node.status or "").upper() == "FAIL")
-        for message in messages.get(node_id, []):
-            severity = max(severity, _entry_severity(message.level))
-        for error in errors.get(node_id, []):
-            severity = max(severity, _entry_severity(error.level))
-            failed_count += int(error.level.upper() in {"ERROR", "FAIL"})
-        for child in children.get(node_id, []):
-            child_severity, child_failures = visit(child.id)
-            severity = max(severity, child_severity)
-            failed_count += child_failures
-        visiting.remove(node_id)
-        result[node_id] = severity, failed_count
-        return result[node_id]
-
-    for node_id in nodes:
-        visit(node_id)
+    for root_id in nodes:
+        if root_id in result:
+            continue
+        stack: list[tuple[str, bool]] = [(root_id, False)]
+        while stack:
+            node_id, expanded = stack.pop()
+            if node_id in result:
+                continue
+            if expanded:
+                visiting.discard(node_id)
+                node = nodes[node_id]
+                severity = _entry_severity(None, node.status)
+                failed_count = int((node.status or "").upper() == "FAIL")
+                for message in messages.get(node_id, []):
+                    severity = max(severity, _entry_severity(message.level))
+                for error in errors.get(node_id, []):
+                    severity = max(severity, _entry_severity(error.level))
+                    failed_count += int(error.level.upper() in {"ERROR", "FAIL"})
+                for child in children.get(node_id, []):
+                    child_severity, child_failures = result.get(child.id, (0, 0))
+                    severity = max(severity, child_severity)
+                    failed_count += child_failures
+                result[node_id] = (severity, failed_count)
+                continue
+            if node_id in visiting:
+                continue
+            visiting.add(node_id)
+            stack.append((node_id, True))
+            for child in children.get(node_id, []):
+                if child.id not in result and child.id not in visiting:
+                    stack.append((child.id, False))
     return result
 
 
@@ -1149,8 +1110,7 @@ def _node_tree_item(
         "elapsed_ms": node.elapsed_ms,
         "libname": node.libname,
         "child_count": direct_count,
-        "failed_descendant_count": failures
-        - int((node.status or "").upper() == "FAIL"),
+        "failed_descendant_count": failures - int((node.status or "").upper() == "FAIL"),
         "max_descendant_level": _severity_name(severity),
         "has_children": direct_count > 0,
         "ref_uri": node.ref_uri,
@@ -1250,9 +1210,7 @@ def _project_tree_items(items: list[dict[str, Any]], projection: str) -> list[di
     ]
 
 
-def _compress_iterations(
-    items: list[dict[str, Any]], parent_id: str
-) -> list[dict[str, Any]]:
+def _compress_iterations(items: list[dict[str, Any]], parent_id: str) -> list[dict[str, Any]]:
     compressed: list[dict[str, Any]] = []
     index = 0
     while index < len(items):
@@ -1271,8 +1229,7 @@ def _compress_iterations(
             if not (
                 candidate.get("kind") == "ITERATION"
                 and candidate.get("status") == "PASS"
-                and _level_severity(candidate.get("max_descendant_level"))
-                < _level_severity("WARN")
+                and _level_severity(candidate.get("max_descendant_level")) < _level_severity("WARN")
             ):
                 break
             end += 1
@@ -1323,7 +1280,13 @@ def build_tree(
     group_items: list[dict[str, Any]] | None = None
     group_summary: dict[str, Any] | None = None
     if selector and selector.startswith("ig:"):
-        for parent_id in nodes:
+        candidate_parents: list[str] = []
+        body = selector[3:]
+        if ":" in body:
+            parsed_parent, _ = body.rsplit(":", 1)
+            if parsed_parent in nodes:
+                candidate_parents.append(parsed_parent)
+        for parent_id in candidate_parents:
             raw = _raw_tree_items(
                 parent_id,
                 children=children,

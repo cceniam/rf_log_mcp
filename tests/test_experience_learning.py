@@ -15,16 +15,16 @@ def _result_xml(message: str, generated: str) -> str:
         f'generated="{generated}" schemaversion="5">'
         '<suite id="s1" name="suite"><test id="s1-t1" name="test">'
         '<kw name="Should Be Equal As Strings" library="BuiltIn">'
-        '<arg>left</arg><arg>right</arg>'
+        "<arg>left</arg><arg>right</arg>"
         f'<msg time="{generated}" level="FAIL">{message}</msg>'
         f'<status status="FAIL" start="{generated}" elapsed="0.1">'
         f"{message}</status></kw>"
         f'<status status="FAIL" start="{generated}" elapsed="0.1">'
         f"{message}</status></test>"
         f'<status status="FAIL" start="{generated}" elapsed="0.1"/>'
-        '</suite><statistics><total>'
+        "</suite><statistics><total>"
         '<stat pass="0" fail="1" skip="0">All Tests</stat>'
-        '</total><tag/><suite/></statistics><errors/></robot>'
+        "</total><tag/><suite/></statistics><errors/></robot>"
     )
 
 
@@ -54,9 +54,7 @@ def _learn_matching_experience(
 ) -> dict[str, object]:
     learned = service.learn_from_history(max_runs=10, min_distinct_runs=2)
     return next(
-        item
-        for item in learned["candidates"]
-        if item["fingerprint"] == incident["fingerprint"]
+        item for item in learned["candidates"] if item["fingerprint"] == incident["fingerprint"]
     )
 
 
@@ -99,9 +97,7 @@ def test_candidates_are_not_recommended_until_explicit_confirmation(
     experience_id = candidate["experience_id"]
 
     assert service.search_experiences()["experiences"] == []
-    assert service.recommend_experiences(
-        run_id, incident["incident_id"]
-    )["recommendations"] == []
+    assert service.recommend_experiences(run_id, incident["incident_id"])["recommendations"] == []
     with pytest.raises(InvalidQueryError, match="requires root_cause"):
         service.review_experience(experience_id, decision="confirmed")
 
@@ -120,9 +116,10 @@ def test_candidates_are_not_recommended_until_explicit_confirmation(
 
     assert reviewed["experience"]["status"] == "confirmed"
     assert len(service.search_experiences()["experiences"]) == 1
-    assert service.search_experiences(query="producer")["experiences"][0][
-        "experience_id"
-    ] == experience_id
+    assert (
+        service.search_experiences(query="producer")["experiences"][0]["experience_id"]
+        == experience_id
+    )
     assert service.search_experiences(query="missing phrase")["experiences"] == []
     assert recommended["recommendations"][0]["experience_id"] == experience_id
     assert recommended["recommendations"][0]["advisory_only"] is True
@@ -173,9 +170,7 @@ def test_feedback_is_idempotent_and_negative_history_stops_default_recommendatio
     assert duplicate["experience"]["failure_count"] == 1
     assert second["experience"]["failure_count"] == 2
     assert second["experience"]["status"] == "needs_review"
-    assert service.recommend_experiences(
-        run_id, incident["incident_id"]
-    )["recommendations"] == []
+    assert service.recommend_experiences(run_id, incident["incident_id"])["recommendations"] == []
 
 
 def test_same_fingerprint_in_different_scopes_is_not_forced_to_merge(
@@ -202,6 +197,4 @@ def test_same_fingerprint_in_different_scopes_is_not_forced_to_merge(
         resolution="Apply module A correction.",
         verification="Module A independent re-run passed.",
     )
-    assert service.recommend_experiences(
-        1, incident["incident_id"]
-    )["recommendations"] == []
+    assert service.recommend_experiences(1, incident["incident_id"])["recommendations"] == []

@@ -135,7 +135,7 @@ def _result_xml(test_name: str) -> str:
         'elapsed="0.1"/></test><status status="PASS" '
         'start="2026-01-01T00:00:00.000000" elapsed="0.1"/></suite>'
         '<statistics><total><stat pass="1" fail="0" skip="0">All Tests</stat>'
-        '</total><tag/><suite/></statistics><errors/></robot>'
+        "</total><tag/><suite/></statistics><errors/></robot>"
     )
 
 
@@ -209,9 +209,7 @@ def test_tree_cursor_cannot_cross_query_context(
 ) -> None:
     service = RfLogService(RunStore(tmp_path / "cursor-context.sqlite3"))
     first_run = service.store.put_run(_run("cursor-first", message_texts=[("INFO", "one")]))
-    second_run = service.store.put_run(
-        _run("cursor-second", message_texts=[("INFO", "two")])
-    )
+    second_run = service.store.put_run(_run("cursor-second", message_texts=[("INFO", "two")]))
     first = service.get_view(
         first_run,
         view="tree",

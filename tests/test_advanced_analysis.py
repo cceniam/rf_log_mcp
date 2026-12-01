@@ -128,9 +128,7 @@ class AdvancedAnalysisTests(unittest.TestCase):
                 "fields": [],
                 "phases": ["BODY"],
                 "occurrence_count": 1,
-                "occurrences": [
-                    {"test_id": "t1", "node_id": "t1-k1", "ref_uri": "rf://x/1"}
-                ],
+                "occurrences": [{"test_id": "t1", "node_id": "t1-k1", "ref_uri": "rf://x/1"}],
             },
             {
                 "group_id": "fg_ldap",
@@ -140,9 +138,7 @@ class AdvancedAnalysisTests(unittest.TestCase):
                 "fields": [],
                 "phases": ["BODY"],
                 "occurrence_count": 2,
-                "occurrences": [
-                    {"test_id": "t1", "node_id": "t1-k2", "ref_uri": "rf://x/2"}
-                ],
+                "occurrences": [{"test_id": "t1", "node_id": "t1-k2", "ref_uri": "rf://x/2"}],
             },
             {
                 "group_id": "fg_cascade",
@@ -152,9 +148,7 @@ class AdvancedAnalysisTests(unittest.TestCase):
                 "fields": [],
                 "phases": ["BODY"],
                 "occurrence_count": 3,
-                "occurrences": [
-                    {"test_id": "t1", "node_id": "t1-k3", "ref_uri": "rf://x/3"}
-                ],
+                "occurrences": [{"test_id": "t1", "node_id": "t1-k3", "ref_uri": "rf://x/3"}],
             },
         ]
         incidents = build_incidents(
@@ -254,13 +248,11 @@ class AdvancedAnalysisTests(unittest.TestCase):
                 "Should Be Equal As Strings",
             ),
             (
-                "序列号A004 硬盘型号不一致: FIST=447.131GiB(480, "
-                "HDM=RSYE3836T-480G: values differ",
+                "序列号A004 硬盘型号不一致: FIST=447.131GiB(480, HDM=RSYE3836T-480G: values differ",
                 "Should Be Equal As Strings",
             ),
             (
-                "序列号A004 硬盘槽位号不一致: FIST=RSYE3836T-480G Front, "
-                "HDM=Front6: values differ",
+                "序列号A004 硬盘槽位号不一致: FIST=RSYE3836T-480G Front, HDM=Front6: values differ",
                 "Should Contain",
             ),
         ]
@@ -311,9 +303,7 @@ class AdvancedAnalysisTests(unittest.TestCase):
             context=context,
         )
         mapping = [
-            incident
-            for incident in incidents
-            if incident["classification"] == "data_mapping"
+            incident for incident in incidents if incident["classification"] == "data_mapping"
         ]
         self.assertEqual(len(mapping), 1)
         self.assertEqual(mapping[0]["occurrence_count"], 2)
@@ -487,9 +477,7 @@ class AdvancedAnalysisTests(unittest.TestCase):
             self.assertIn(("_parse_section", 4), refs)
             self.assertIn(("_sr_parse_disk", 1), refs)
             disk_ref = next(
-                item
-                for item in source_payload.references
-                if item["name"] == "_sr_parse_disk"
+                item for item in source_payload.references if item["name"] == "_sr_parse_disk"
             )
             self.assertEqual(
                 disk_ref["call_path"],
