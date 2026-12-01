@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Any
-from xml.etree.ElementTree import iterparse
+from typing import Any, BinaryIO
+from xml.etree.ElementTree import Element, iterparse
 
 from rf_log_mcp.constants import SCHEMA_VERSION
 from rf_log_mcp.errors import InvalidCursorError, InvalidQueryError
@@ -25,6 +26,34 @@ def _status_label(item: dict[str, Any]) -> str:
     if item["skipped_tests"]:
         return "SKIP"
     return "EMPTY"
+
+
+def _xml_events(stream: BinaryIO) -> Iterator[tuple[str, Element, Element | None]]:
+    """Yield each element with its parent, releasing children after their end event."""
+    stack: list[Element] = []
+    for event, element in iterparse(stream, events=("start", "end")):
+        if event == "end":
+            stack.pop()
+        parent = stack[-1] if stack else None
+        yield event, element, parent
+        if event == "start":
+            stack.append(element)
+        else:
+            if parent is not None:
+                parent.remove(element)
+            element.clear()
+
+
+def xml_has_test_source(path: Path) -> bool:
+    """Robot test cases take their source from their immediate suite."""
+    with path.open("rb") as stream:
+        return any(
+            event == "start"
+            and element.tag == "test"
+            and parent is not None
+            and parent.get("source")
+            for event, element, parent in _xml_events(stream)
+        )
 
 
 def _scan_xml(path: Path) -> dict[str, Any]:
@@ -47,29 +76,28 @@ def _scan_xml(path: Path) -> dict[str, Any]:
         "malformed": False,
         "error": None,
     }
-    stack: list[str] = []
-    root = None
     try:
         with path.open("rb") as stream:
-            for event, element in iterparse(stream, events=("start", "end")):
+            for event, element, parent in _xml_events(stream):
                 tag = element.tag.rsplit("}", 1)[-1]
                 if event == "start":
-                    stack.append(tag)
-                    if len(stack) == 1:
-                        root = element
+                    if parent is None:
                         item["generator"] = element.attrib.get("generator")
                         item["generated"] = element.attrib.get("generated")
                         item["schemaversion"] = element.attrib.get("schemaversion")
                     continue
 
-                parent = stack[-2] if len(stack) > 1 else None
                 if tag == "msg":
                     level = element.attrib.get("level", "").upper()
                     if level == "FAIL":
                         item["raw_fail_messages"] += 1
                     elif level == "ERROR":
                         item["raw_error_messages"] += 1
-                elif tag == "status" and parent == "test":
+                elif (
+                    tag == "status"
+                    and parent is not None
+                    and parent.tag.rsplit("}", 1)[-1] == "test"
+                ):
                     item["tests"] += 1
                     status = element.attrib.get("status", "").upper()
                     if status == "PASS":
@@ -78,10 +106,6 @@ def _scan_xml(path: Path) -> dict[str, Any]:
                         item["failed_tests"] += 1
                     elif status in {"SKIP", "NOT RUN"}:
                         item["skipped_tests"] += 1
-                stack.pop()
-                element.clear()
-                if root is not None and len(stack) == 1:
-                    root.clear()
     except Exception as exc:
         item["malformed"] = True
         item["error"] = f"{type(exc).__name__}: {exc}"

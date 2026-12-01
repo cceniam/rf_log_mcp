@@ -137,8 +137,10 @@ def _parse_rules_payload(raw: Any, *, source: str) -> tuple[str, list[Diagnostic
 def _load_rule_file(path: Path, *, source: str) -> tuple[str, list[DiagnosticRule]]:
     try:
         content = path.read_text(encoding="utf-8-sig")
-    except OSError as exc:
-        raise InvalidRuleConfigError(f"Unable to read rule file '{source}': {exc}") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InvalidRuleConfigError(
+            f"Unable to read rule file '{source}' as UTF-8: {exc}"
+        ) from exc
     try:
         raw = json.loads(content)
     except json.JSONDecodeError as exc:

@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import BinaryIO
+from xml.etree.ElementTree import Element
 
 import pytest
 
+from rf_log_mcp import scanner
 from rf_log_mcp.advanced_analysis import inspect_artifact, snapshot_artifact
 from rf_log_mcp.domain.models import NodeRecord, NormalizedRun, RunMetadata
 from rf_log_mcp.errors import (
@@ -17,6 +22,7 @@ from rf_log_mcp.errors import (
     InvalidRuleConfigError,
     MissingSelectorError,
 )
+from rf_log_mcp.parsers.gating import ProbedInput
 from rf_log_mcp.rule_engine import load_rule_engine
 from rf_log_mcp.server import app
 from rf_log_mcp.server.app import RfLogService
@@ -498,3 +504,195 @@ def test_importing_server_app_has_no_disk_side_effects(tmp_path: Path) -> None:
     )
     assert completed.returncode == 0, completed.stderr
     assert not (tmp_path / ".rf_log_mcp").exists()
+
+
+def test_analysis_uses_updated_rules_in_same_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "output.xml"
+    path.write_text(_result_xml(), encoding="utf-8")
+    rule_file = tmp_path / "rules.json"
+    monkeypatch.setenv("RF_LOG_MCP_RULES", str(rule_file))
+    service = RfLogService(RunStore(tmp_path / "rules.sqlite3"))
+    rule = {"id": "custom", "priority": 200, "patterns": ["left"], "classification": "first"}
+    rule_file.write_text(json.dumps({"rules": [rule]}), encoding="utf-8")
+    first = service.analyze_result(str(path), mode="triage")
+    assert first["incidents"][0]["classification"] == "first"
+
+    rule["classification"] = "updated"
+    rule_file.write_text(json.dumps({"rules": [rule]}), encoding="utf-8")
+    updated = service.analyze_result(str(path), mode="triage")
+    assert updated["run_id"] == first["run_id"]
+    assert updated["incidents"][0]["classification"] == "updated"
+
+
+@pytest.mark.parametrize("restart_service", [False, True], ids=["path-cache", "sqlite-cache"])
+def test_parse_repairs_legacy_source_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restart_service: bool
+) -> None:
+    path = tmp_path / "output.xml"
+    xml = _result_xml().replace(
+        '<suite id="s1" name="suite">',
+        '<suite name="root"><suite name="suite" source="suite.robot">',
+    )
+    path.write_text(
+        xml.replace("</suite><statistics>", "</suite></suite><statistics>"), encoding="utf-8"
+    )
+    db_path = tmp_path / "legacy.sqlite3"
+    service = RfLogService(RunStore(db_path))
+    parse = app.parse_output_xml
+
+    def legacy_parse(probed: ProbedInput) -> NormalizedRun:
+        run = parse(probed)
+        for node in run.nodes:
+            node.source = None
+        return run
+
+    monkeypatch.setattr(app, "parse_output_xml", legacy_parse)
+    run_id = service.parse_result(str(path))["run_id"]
+    assert service._context(run_id).run.test_nodes[0].source is None
+    if restart_service:
+        service = RfLogService(RunStore(db_path))
+
+    calls = 0
+
+    def counted_parse(probed: ProbedInput) -> NormalizedRun:
+        nonlocal calls
+        calls += 1
+        return parse(probed)
+
+    monkeypatch.setattr(app, "parse_output_xml", counted_parse)
+    repaired = service.parse_result(str(path))
+    assert repaired["run_id"] == run_id
+    assert repaired["cached"] is False
+    assert service._context(run_id).run.test_nodes[0].source == "suite.robot"
+    assert RunStore(db_path).get_run(run_id).test_nodes[0].source == "suite.robot"
+    assert service.parse_result(str(path))["cached"] is True
+    assert calls == 1
+
+
+def test_xml_source_text_and_empty_sibling_suite_do_not_trigger_rebuild(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "output.xml"
+    xml = _result_xml(tests=[("case", 'message contains source="example.robot"')])
+    xml = xml.replace("<test id=", '<suite name="empty" source="empty.robot"/><test id=')
+    path.write_text(xml, encoding="utf-8")
+    service = RfLogService(RunStore(tmp_path / "no-test-source.sqlite3"))
+    parsed = service.parse_result(str(path))
+    assert service.store.get_run(parsed["run_id"]).test_nodes[0].source is None
+    monkeypatch.setattr(app, "parse_output_xml", lambda _: pytest.fail("Unexpected reparse"))
+    assert service.parse_result(str(path))["cached"] is True
+
+
+def test_business_connections_use_synchronous_normal(tmp_path: Path) -> None:
+    store = RunStore(tmp_path / "connections.sqlite3")
+    with store._connection() as first, store._connection() as second:
+        for connection in (first, second):
+            assert connection.execute("PRAGMA synchronous").fetchone()[0] == 1
+
+
+def test_fts_startup_checks_ids_linearly_and_backfills_only_missing_rows(tmp_path: Path) -> None:
+    store = RunStore(tmp_path / "fts.sqlite3")
+    with store._connection() as connection:
+        try:
+            connection.execute("CREATE VIRTUAL TABLE temp.probe USING fts5(x, tokenize='trigram')")
+        except sqlite3.OperationalError as exc:
+            pytest.skip(f"SQLite lacks FTS5 with the trigram tokenizer: {exc}")
+        assert store._experience_fts_available
+
+        def populate(start: int, stop: int) -> None:
+            connection.executemany(
+                """
+                INSERT INTO experiences(experience_id, scope, fingerprint, title, classification,
+                                        status, created_utc, updated_utc)
+                VALUES (?, 'global', ?, ?, 'assertion', 'candidate', '', '')
+                """,
+                ((f"exp_{i}", str(i), f"title {i}") for i in range(start, stop)),
+            )
+            store._initialize_fts(connection)
+
+        def startup_steps() -> int:
+            calls = 0
+
+            def count_steps() -> int:
+                nonlocal calls
+                calls += 1
+                return 0
+
+            connection.set_progress_handler(count_steps, 10)
+            try:
+                store._initialize_fts(connection)
+            finally:
+                connection.set_progress_handler(None, 0)
+            return calls
+
+        populate(0, 32)
+        small = startup_steps()
+        populate(32, 128)
+        # Count SQLite VM instructions, independent of machine speed.
+        assert startup_steps() < 6 * small
+
+        connection.execute(
+            "UPDATE experiences_fts SET experience_id='orphan' WHERE experience_id='exp_0'"
+        )
+        before = dict(connection.execute("SELECT rowid, experience_id FROM experiences_fts"))
+        store._initialize_fts(connection)
+        after = dict(connection.execute("SELECT rowid, experience_id FROM experiences_fts"))
+        assert before.items() <= after.items()
+        assert len(after) == len(before) + 1
+        restored = connection.execute(
+            "SELECT title FROM experiences_fts WHERE experience_id='exp_0'"
+        ).fetchone()
+        assert restored["title"] == "title 0"
+
+
+def test_scanner_releases_messages_under_a_single_keyword(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "output.xml"
+    message = "x" * 1024
+    pairs = 4096
+    messages = (f'<msg level="FAIL">{message}</msg><msg level="ERROR">{message}</msg>') * pairs
+    path.write_text(
+        f'<robot xmlns="urn:rf"><suite><test><kw>{messages}<status status="FAIL"/></kw>'
+        '<status status="PASS"/></test></suite></robot>',
+        encoding="utf-8",
+    )
+    iterparse = scanner.iterparse
+    retained_children = []
+
+    def observe(stream: BinaryIO, events: tuple[str, ...]) -> Iterator[tuple[str, Element]]:
+        for event, element in iterparse(stream, events=events):
+            if event == "end" and element.tag == "{urn:rf}kw":
+                retained_children.append(len(element))
+            yield event, element
+
+    monkeypatch.setattr(scanner, "iterparse", observe)
+    item = scanner.scan_result_file(path)
+    assert item["malformed"] is False
+    assert item["tests"] == item["passed_tests"] == 1
+    assert item["failed_tests"] == 0
+    assert item["raw_fail_messages"] == item["raw_error_messages"] == pairs
+    assert item["attention"] == "pass_with_internal_fail"
+    assert retained_children == [0]
+
+
+def test_utf16_rule_file_returns_invalid_rule_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rule_file = tmp_path / "utf16.json"
+    rule_file.write_text('{"rules": []}', encoding="utf-16")
+    monkeypatch.setenv("RF_LOG_MCP_RULES", str(rule_file))
+    monkeypatch.setattr(app, "SERVICE", RfLogService(RunStore(tmp_path / "rules.sqlite3")))
+    result = app.get_rule_catalog()
+    assert result["ok"] is False
+    assert result["error_code"] == "INVALID_RULE_CONFIG"
+    assert "UTF-8" in result["error_message"]
+
+
+def test_lock_uses_official_pypi_registry_and_artifacts() -> None:
+    lock = (Path(__file__).resolve().parents[1] / "uv.lock").read_text(encoding="utf-8")
+    assert set(re.findall(r'registry = "([^"]+)"', lock)) == {"https://pypi.org/simple"}
+    urls = re.findall(r'url = "([^"]+)"', lock)
+    assert urls and all(url.startswith("https://files.pythonhosted.org/") for url in urls)

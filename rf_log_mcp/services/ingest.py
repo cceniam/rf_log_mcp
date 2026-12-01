@@ -27,7 +27,7 @@ from rf_log_mcp.parsers.gating import (
 )
 from rf_log_mcp.parsers.json_adapter import parse_output_json
 from rf_log_mcp.parsers.xml_adapter import parse_output_xml
-from rf_log_mcp.scanner import scan_result_directory, scan_result_file
+from rf_log_mcp.scanner import scan_result_directory, scan_result_file, xml_has_test_source
 from rf_log_mcp.services.base import ServiceBase
 from rf_log_mcp.utils import estimate_tokens
 
@@ -42,6 +42,13 @@ def _resolve_parser(source_format: str) -> Callable[[ProbedInput], NormalizedRun
     if app_module is not None and hasattr(app_module, "parse_output_xml"):
         return app_module.parse_output_xml
     return parse_output_xml
+
+
+def _needs_source_rebuild(run: NormalizedRun, path: Path) -> bool:
+    if run.metadata.source_format != "xml":
+        return False
+    tests = run.test_nodes
+    return bool(tests) and not any(node.source for node in tests) and xml_has_test_source(path)
 
 
 class IngestServiceMixin(ServiceBase):
@@ -103,7 +110,9 @@ class IngestServiceMixin(ServiceBase):
             if content_hash == cached_path[3]:
                 self._path_cache.move_to_end(path_key)
                 run = self.store.get_run(cached_path[2])
-                return self._parse_result_payload(run, cached=True)
+                if not _needs_source_rebuild(run, candidate):
+                    return self._parse_result_payload(run, cached=True)
+                force_rebuild = True
         probed = probe_input(path)
         if content_hash is None:
             content_hash = sha256_file(probed.path)
@@ -113,7 +122,8 @@ class IngestServiceMixin(ServiceBase):
         cached = existing_run_id is not None
         if cached and not force_rebuild:
             run = self.store.get_run(existing_run_id)
-        else:
+            force_rebuild = _needs_source_rebuild(run, probed.path)
+        if not cached or force_rebuild:
             parser = _resolve_parser(probed.source_format)
             run = parser(probed)
             ensure_file_unchanged(

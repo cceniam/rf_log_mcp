@@ -268,7 +268,8 @@ class ServiceBase:
         )
         rule_engine = load_rule_engine()
         analyzer_version = f"{SCHEMA_VERSION}:{rule_engine.signature}"
-        derived = context.cache.get(derived_key)
+        memory_key = f"{analyzer_version}:{derived_key}"
+        derived = context.cache.get(memory_key)
         if (
             derived is None
             and artifact_mode == "none"
@@ -281,7 +282,7 @@ class ServiceBase:
                 analyzer_version,
             )
             if derived is not None:
-                context.cache[derived_key] = derived
+                context.cache[memory_key] = derived
         if derived is not None:
             return {
                 "context": context,
@@ -335,7 +336,7 @@ class ServiceBase:
             "data_lineage": data_lineage,
             "three_way_comparison": three_way,
         }
-        context.cache[derived_key] = derived
+        context.cache[memory_key] = derived
         if (
             artifact_mode == "none"
             and not include_source_references

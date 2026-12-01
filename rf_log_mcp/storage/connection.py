@@ -56,6 +56,10 @@ class SqliteStorageBase:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 5000")
+        try:
+            connection.execute("PRAGMA synchronous = NORMAL")
+        except sqlite3.OperationalError:
+            pass
         return connection
 
     @contextmanager
@@ -71,7 +75,6 @@ class SqliteStorageBase:
         with self._connection() as connection:
             try:
                 connection.execute("PRAGMA journal_mode = WAL")
-                connection.execute("PRAGMA synchronous = NORMAL")
             except sqlite3.OperationalError:
                 pass
             existing_tables = {
@@ -314,18 +317,27 @@ class SqliteStorageBase:
                 """
             )
             self._experience_fts_available = True
-            connection.execute(
+            # Keep the indexed IDs and the backfill in the same write transaction.
+            if not connection.in_transaction:
+                connection.execute("BEGIN IMMEDIATE")
+            indexed_ids = {
+                row[0] for row in connection.execute("SELECT experience_id FROM experiences_fts")
+            }
+            if all(
+                row[0] in indexed_ids
+                for row in connection.execute("SELECT experience_id FROM experiences")
+            ):
+                return
+            rows = connection.execute(
+                "SELECT experience_id, title, root_cause, resolution, verification FROM experiences"
+            )
+            connection.executemany(
                 """
                 INSERT INTO experiences_fts(
                     experience_id, title, root_cause, resolution, verification
-                )
-                SELECT e.experience_id, e.title, e.root_cause, e.resolution, e.verification
-                FROM experiences AS e
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM experiences_fts AS f
-                    WHERE f.experience_id = e.experience_id
-                )
-                """
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (row for row in rows if row["experience_id"] not in indexed_ids),
             )
         except sqlite3.OperationalError:
             self._experience_fts_available = False
