@@ -1,34 +1,38 @@
 [build-system]
-requires = ["hatchling>=1.27.0"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "rf-log-mcp"
-version = "0.2.0"
-description = "MCP server for Robot Framework output.xml and output.json analysis."
+version = "0.2.1"
+description = "MCP server for efficient Robot Framework result analysis."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "mcp>=1.20.0,<2",
     "pydantic>=2.11.0,<3",
-    "robotframework>=7.2,<8",
+    "robotframework>=6.1.1,<8",
+]
+
+[project.optional-dependencies]
+pdf = ["pypdf>=5.0,<7"]
+dev = [
+    "pytest>=8,<9",
+    "ruff>=0.12,<0.13",
 ]
 
 [project.scripts]
 rf-log-mcp = "rf_log_mcp.__main__:main"
 
-[dependency-groups]
-dev = [
-    "pytest>=8.4.0,<9",
-    "ruff>=0.12.0,<0.13",
-]
+[tool.uv]
+required-version = ">=0.6"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/rf_log_mcp"]
+packages = ["rf_log_mcp"]
 
 [tool.pytest.ini_options]
 addopts = "-q"
-pythonpath = ["src"]
+pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.ruff]
